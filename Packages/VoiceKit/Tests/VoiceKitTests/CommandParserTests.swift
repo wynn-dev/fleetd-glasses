@@ -368,6 +368,10 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Take a picture of the invoice, the receipt and the total for Atlas", .snapshot(caption: "The invoice, the receipt and the total", to: "Atlas")),
         // "Send it to …" outranks a name in what the picture is of.
         Case("Take a picture of the report for Engineering and send it to Atlas", .snapshot(caption: "The report for Engineering", to: "Atlas")),
+        // A "not" in what the picture is of, or after the name, refuses no one.
+        Case("Take a picture of the part that's not working and send it to Atlas", .snapshot(caption: "The part that's not working", to: "Atlas")),
+        Case("Take a picture for Atlas, not Engineering", .snapshot(caption: "Not Engineering", to: "Atlas")),
+        Case("Take a picture and ask why it doesn't work, then send it to Atlas", .snapshot(caption: "Why it doesn't work", to: "Atlas")),
         // A bot named inside the caption is only a word of it: the current bot gets the picture.
         Case("Take a picture and ask if this is ready for Engineering", .snapshot(caption: "If this is ready for Engineering", to: nil)),
         Case("Take a picture of the chart and ask what it means for Engineering", .snapshot(caption: "The chart and ask what it means for Engineering", to: nil)),
@@ -393,6 +397,12 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Send a photo of the report for Engineering to Atlas", .send("Send a photo of the report for Engineering to Atlas", to: nil)),
         Case("Take a picture of this cable, is it right for Atlas?", .send("Take a picture of this cable, is it right for Atlas?", to: nil)),
         Case("Send a photo of the bill to Olympus and ask what it costs", .send("Send a photo of the bill to Olympus and ask what it costs", to: nil)),
+        // A name after a "not" is who must not get it: no picture.
+        Case("Take a picture for Engineering but don't send it to Atlas", .send("Take a picture for Engineering but don't send it to Atlas", to: nil)),
+        Case("Take a photo of the receipt, not for Atlas", .send("Take a photo of the receipt, not for Atlas", to: nil)),
+        Case("Take a picture, I don't want to send it to Atlas", .send("Take a picture, I don't want to send it to Atlas", to: nil)),
+        Case("Take a picture but never send it to Atlas", .send("Take a picture but never send it to Atlas", to: nil)),
+        Case("Look at this but don't send it to Atlas", .send("Look at this but don't send it to Atlas", to: nil)),
         // Not a snapshot.
         Case("Take a shot at fixing the tests", .send("Take a shot at fixing the tests", to: nil)),
         Case("Take a shot", .send("Take a shot", to: nil)),

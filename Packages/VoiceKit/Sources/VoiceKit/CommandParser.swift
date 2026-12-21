@@ -330,8 +330,8 @@ public enum CommandParser {
     ///   ("… of the invoice and receipt to Atlas"), up to where the caption starts ("… and ask what it costs").
     ///
     /// A bot named inside the caption is only a word of it. `bot` is `nil` when who gets the picture is unclear, and
-    /// then none is taken: a name two bots share ("to Tern"), anyone after "send" who is no bot, two names, or a
-    /// name inside a question. `sent` when the command itself was "send a …".
+    /// then none is taken: a name two bots share ("to Tern"), anyone after "send" who is no bot, two names, a name
+    /// inside a question, or a name after a "not". `sent` when the command itself was "send a …".
     private static func destination(
         _ transcript: String, in words: ArraySlice<Word>, subject: Bool, sent: Bool, bots: [String]
     ) -> (range: Range<Int>, bot: String?)? {
@@ -341,6 +341,8 @@ public enum CommandParser {
             guard index > words.startIndex else { return false }
             return transcript[words[index - 1].range.upperBound..<words[index].range.lowerBound].contains { ",.;:?!".contains($0) }
         }
+        /// Whether the person said a "not" before this word: "… but don't send it to Atlas", "…, not for Atlas".
+        func refused(before index: Int) -> Bool { words[..<index].contains { negators.contains($0.text) } }
 
         var caption = words.endIndex
         var question = words.endIndex
@@ -361,7 +363,12 @@ public enum CommandParser {
                   let marker = text(index + 2), marker == "to" || marker == "for" else { continue }
             // "… and ask if I should send it to Atlas" is a question for the lead, not an order.
             guard index > start || start <= min(caption, question) || opensPart(start) else { continue }
-            guard let hit = BotNames.match(words[(index + 3)...], in: bots, loose: true) else { return (start..<words.endIndex, nil) }
+            // "… and send it to Atlas" and "…, send it to Atlas" are orders whatever came before; "don't send it to
+            // Atlas" and "I don't want to send it to Atlas" name who must not get it.
+            let order = index > start || opensPart(start) || !refused(before: start)
+            guard order, let hit = BotNames.match(words[(index + 3)...], in: bots, loose: true) else {
+                return (start..<words.endIndex, nil)
+            }
             return (start..<(index + 3 + hit.count), hit.name)
         }
 
@@ -380,7 +387,7 @@ public enum CommandParser {
                 index += 1
                 continue
             }
-            guard let hit, found == nil, index < question else { return (index..<words.endIndex, nil) }
+            guard let hit, found == nil, index < question, !refused(before: index) else { return (index..<words.endIndex, nil) }
             found = (index..<(index + 1 + hit.count), hit.name)
             index += 1 + hit.count
         }
