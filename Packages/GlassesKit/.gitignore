@@ -1,0 +1,4 @@
+.build/
+.swiftpm/
+TestHost/Generated.plist
+TestHost/GlassesDemo.xcodeproj/

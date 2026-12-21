@@ -1,0 +1,50 @@
+name: GlassesDemo
+options:
+  bundleIdPrefix: dev.fleetd.tests
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  GlassesKit:
+    path: ..
+settings:
+  SWIFT_VERSION: 6.0
+  SUPPORTED_PLATFORMS: iphonesimulator
+  TARGETED_DEVICE_FAMILY: 1
+targets:
+  GlassesDemo:
+    type: application
+    platform: iOS
+    sources: [Demo.swift]
+    dependencies:
+      - package: GlassesKit
+    info:
+      path: Generated.plist
+      properties:
+        CFBundleDisplayName: Glasses Demo
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [glassesdemo]
+        MWDAT:
+          AppLinkURLScheme: "glassesdemo://"
+          MetaAppID: "$(META_APP_ID)"
+          ClientToken: "$(CLIENT_TOKEN)"
+          TeamID: "$(DEVELOPMENT_TEAM)"
+          Analytics:
+            OptOut: true
+        UIBackgroundModes: [bluetooth-central]
+        NSBluetoothAlwaysUsageDescription: Connect to the test glasses.
+        NSLocalNetworkUsageDescription: Receive the test photo from the glasses.
+        NSBonjourServices: ["_bonjour._tcp"]
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+    scheme:
+      testTargets: [GlassesTests]
+  GlassesTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [GlassesTests.swift]
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: GlassesDemo
+      - package: GlassesKit

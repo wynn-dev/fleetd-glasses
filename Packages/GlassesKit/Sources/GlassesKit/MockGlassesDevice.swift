@@ -1,0 +1,64 @@
+#if targetEnvironment(simulator)
+import MWDATMockDevice
+import UIKit
+
+@MainActor
+public final class MockGlassesDevice: MetaGlassesDevice {
+    private let model: GlassesModel
+    private var glasses: (any MockGlasses)?
+    private let file = URL.temporaryDirectory.appending(path: "\(UUID()).jpg")
+
+    public init(supportsDisplay: Bool = true) {
+        model = supportsDisplay ? .metaRayBanDisplay : .rayBanMeta
+        super.init()
+    }
+
+    override func prepareDevice() throws {
+        if glasses == nil {
+            let kit = MockDeviceKit.shared
+            kit.enable()
+            let device = try kit.pairGlasses(model: model)
+            glasses = device
+            try Self.testImage().write(to: file)
+            device.services.cameraCapture.setCapturedPhoto(fileURL: file)
+        }
+        glasses?.powerOn()
+        glasses?.unfold()
+        glasses?.don()
+        glasses?.setBatteryLevel(82)
+    }
+
+    public func displayPreview() -> UIView? {
+        glasses?.services.display.createPreviewView()
+    }
+
+    public func disconnect() async {
+        reset()
+        glasses?.powerOff()
+        glasses = nil
+        await MockDeviceKit.shared.disable()
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    private static func testImage() -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 960, height: 640), format: format)
+        return renderer.jpegData(withCompressionQuality: 0.95) { context in
+            UIColor(white: 0.94, alpha: 1).setFill()
+            context.fill(context.format.bounds)
+            let colors: [UIColor] = [.systemYellow, .systemTeal, .systemGreen, .systemPink, .systemRed, .systemBlue]
+            for (index, color) in colors.enumerated() {
+                color.setFill()
+                context.fill(CGRect(x: 48 + index * 144, y: 48, width: 144, height: 340))
+            }
+            ("CAMERA TEST   /   01" as NSString).draw(at: CGPoint(x: 48, y: 440), withAttributes: [
+                .font: UIFont.monospacedSystemFont(ofSize: 66, weight: .bold), .foregroundColor: UIColor.black
+            ])
+            ("META RAY-BAN  •  SIMULATOR" as NSString).draw(at: CGPoint(x: 50, y: 540), withAttributes: [
+                .font: UIFont.monospacedSystemFont(ofSize: 32, weight: .regular), .foregroundColor: UIColor.darkGray
+            ])
+        }
+    }
+}
+#endif
