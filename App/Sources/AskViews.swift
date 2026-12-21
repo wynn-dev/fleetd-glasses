@@ -78,14 +78,8 @@ struct AskTray: View {
                 .lineLimit(5)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if case .approval(let approval) = ask.kind, let command = approval.command {
-                Text(command)
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(Theme.label)
-                    .lineLimit(3)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.bubble, in: .rect(cornerRadius: 10, style: .continuous))
+            if case .approval(let approval) = ask.kind {
+                ApprovalDetail(approval: approval)
             }
 
             buttons
@@ -99,10 +93,11 @@ struct AskTray: View {
     private var isApproval: Bool { if case .approval = ask.kind { true } else { false } }
 
     @ViewBuilder private var buttons: some View {
-        if isApproval {
+        if case .approval(let approval) = ask.kind {
             HStack(spacing: 8) {
-                choice("Deny", primary: false)
-                choice("Approve", primary: true)
+                choice("Deny", primary: !approval.approvableHere)
+                // One this app can't show whole is approved where it can be read whole: only Deny here.
+                if approval.approvableHere { choice("Approve", primary: true) }
             }
         } else {
             // Side by side when they fit, else one under another.
@@ -133,6 +128,44 @@ struct AskTray: View {
     }
 }
 
+/// What an approval rests on, whole: where it runs and exactly what runs, scrolling when long; or, for one this app
+/// can't show whole, where to review it.
+private struct ApprovalDetail: View {
+    let approval: CommandApproval
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let place = approval.place {
+                Label(place, systemImage: "desktopcomputer")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let command = approval.command {
+                ScrollView {
+                    Text(command)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(Theme.label)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 180)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(10)
+                .background(Theme.bubble, in: .rect(cornerRadius: 10, style: .continuous))
+            }
+            if !approval.approvableHere {
+                Text("Open fleetd on your computer to see this one whole and approve it.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 /// An ask's answer: the first (or Approve) filled, the rest soft.
 struct Option: ButtonStyle {
     let primary: Bool
@@ -159,16 +192,19 @@ struct AskRecord: View {
     private let detail: String?
     private let mono: Bool
 
-    init(question: String, options: [String], open: Bool, dismissed: Bool, answer: String? = nil) {
+    /// `waitingOn`: who an open ask waits on ("you", or a teammate's name); nil once it is closed.
+    init(question: String, options: [String], waitingOn: String?, dismissed: Bool, answer: String? = nil) {
         icon = "questionmark.bubble"
-        state = open ? "Waiting on you" : dismissed ? "Put away" : answer.map { "Answered: \($0)" } ?? "Answered"
+        let open = waitingOn != nil
+        state = waitingOn.map { "Waiting on \($0)" } ?? (dismissed ? "Put away" : answer.map { "Answered: \($0)" } ?? "Answered")
         self.open = open
         title = question
         detail = open || answer == nil ? options.joined(separator: "  ·  ") : nil
         mono = false
     }
 
-    init(approval: CommandApproval, open: Bool) {
+    init(approval: CommandApproval, waitingOn: String?) {
+        let open = waitingOn != nil
         icon = "shield"
         let closed = switch approval.state {
         case "approved": "Approved"
@@ -176,7 +212,7 @@ struct AskRecord: View {
         case "expired": "Expired"
         default: approval.state.capitalized
         }
-        state = open ? "Waiting on you" : closed
+        state = waitingOn.map { "Waiting on \($0)" } ?? closed
         self.open = open
         title = approval.title
         detail = approval.command

@@ -84,4 +84,25 @@ func history() throws -> ChatHistoryOutput {
         #expect(Timestamp.date("2026-10-28T10:00:05.120Z") != nil)
         #expect(Timestamp.date("yesterday") == nil)
     }
+
+    @Test func showsWhereAnApprovalRunsAndWhatRunsWhole() throws {
+        let json = #"{"kind":"command_approval","requestId":"Q9","machineId":"m1","state":"open","taskGated":{"argv":["git","commit","-m","Fix the shelf's count"],"class":"write","cwd":"/srv/inventory","reason":"Commit the fix","timeoutSec":60,"confirmationId":"c1","machineId":"m2","machineName":"Studio Mac","taskId":"t1"}}"#
+        guard case .approval(let approval) = try JSONDecoder().decode(ChatInlineItem.self, from: Data(json.utf8)) else { Issue.record("not an approval"); return }
+        #expect(approval.place == "On Studio Mac, in /srv/inventory")
+        #expect(approval.command == #"git commit -m 'Fix the shelf'\''s count'"#)
+        #expect(approval.approvableHere)
+    }
+
+    @Test func leavesWhatItCantShowWholeToTheFleetdApp() throws {
+        let preview = #"{"kind":"command_approval","requestId":"Q10","machineId":"m1","state":"open","permission":{"requestId":"r","threadId":"t","toolName":"gmail_send","summary":"Send an email","input":{"to":"kim@example.com"},"preview":{"kind":"email"}}}"#
+        let input = #"{"kind":"command_approval","requestId":"Q11","machineId":"m1","state":"open","permission":{"requestId":"r","threadId":"t","toolName":"Bash","summary":"Run a command","input":{"command":"rm -rf build"}}}"#
+        let purchase = #"{"kind":"command_approval","requestId":"Q12","machineId":"m1","state":"open","purchase":{"shop":{"name":"Shop"}}}"#
+        let approvals = try [preview, input, purchase].map { text -> CommandApproval in
+            guard case .approval(let approval) = try JSONDecoder().decode(ChatInlineItem.self, from: Data(text.utf8)) else { throw HubError(code: "", message: "") }
+            return approval
+        }
+        #expect(approvals.map(\.approvableHere) == [false, true, false])
+        // A tool's input is shown as it runs.
+        #expect(approvals[1].command == "Bash\n{\n  \"command\" : \"rm -rf build\"\n}")
+    }
 }

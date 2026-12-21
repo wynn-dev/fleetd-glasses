@@ -1,3 +1,4 @@
+import AVFoundation
 import FleetdKit
 import SwiftUI
 import VisionKit
@@ -36,10 +37,10 @@ struct PairingView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.thread)
         .sheet(isPresented: $scanning) {
-            ScanSheet { text in
+            ScanSheet(found: { text in
                 scanning = false
                 take(text)
-            }
+            }, close: { scanning = false })
         }
         .sheet(isPresented: $typing) {
             TypedCodeSheet()
@@ -257,54 +258,120 @@ private struct TypedCodeSheet: View {
     }
 }
 
-/// The camera, reading QR codes until one is a fleetd pairing link.
+/// The camera, reading QR codes until one is a fleetd pairing link; without camera access, the way to it and to the
+/// other ways in.
 private struct ScanSheet: View {
     let found: (String) -> Void
+    let close: () -> Void
     @State private var problem: String?
+    /// Whether the camera can be read: nil while asking.
+    @State private var camera: Bool?
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Scanner { text in
-                if PairLink.isPairLink(text) {
-                    found(text)
-                } else {
-                    problem = "That isn't a fleetd pairing code."
-                }
+            switch camera {
+            case true?:
+                Scanner(read: { text in
+                    if PairLink.isPairLink(text) {
+                        found(text)
+                    } else {
+                        problem = "That isn't a fleetd pairing code."
+                    }
+                }, unavailable: { camera = false })
+                .ignoresSafeArea()
+                Text(problem ?? "Point the camera at the QR code your workspace shows.")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .glassEffect(.regular.tint(.black.opacity(0.3)), in: .capsule)
+                    .padding(.bottom, 40)
+                    .padding(.horizontal, 24)
+            case false?:
+                noCamera
+            case nil:
+                Color.clear
             }
-            .ignoresSafeArea()
-            Text(problem ?? "Point the camera at the QR code your workspace shows.")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
-                .glassEffect(.regular.tint(.black.opacity(0.3)), in: .capsule)
-                .padding(.bottom, 40)
-                .padding(.horizontal, 24)
         }
         .background(.black)
+        .task { camera = await Self.cameraAllowed() }
+    }
+
+    private var noCamera: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Image(systemName: "camera.fill")
+                .font(.title2)
+                .foregroundStyle(.white.opacity(0.6))
+            Text("The camera is off for this app")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white)
+            Text("Turn on Camera for fleetd Glasses in Settings to scan the code, or paste the pairing link or enter the code instead.")
+                .font(.body)
+                .foregroundStyle(.white.opacity(0.7))
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 10) {
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                } label: {
+                    Text("Open Settings").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(Option(primary: true))
+                Button(action: close) {
+                    Text("Paste or Enter Code").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(Option(primary: false))
+            }
+            .padding(.top, 10)
+        }
+        .padding(28)
+        .frame(maxHeight: .infinity, alignment: .center)
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// Asks for the camera the first time; false once it was refused, or the scanner can't run here.
+    private static func cameraAllowed() async -> Bool {
+        var status = AVCaptureDevice.authorizationStatus(for: .video)
+        if status == .notDetermined {
+            status = await AVCaptureDevice.requestAccess(for: .video) ? .authorized : .denied
+        }
+        return status == .authorized && DataScannerViewController.isAvailable
     }
 }
 
 private struct Scanner: UIViewControllerRepresentable {
     let read: (String) -> Void
+    /// The camera stopped or couldn't start (access taken away, in use elsewhere).
+    let unavailable: () -> Void
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .balanced, isHighlightingEnabled: true)
         scanner.delegate = context.coordinator
-        try? scanner.startScanning()
+        do {
+            try scanner.startScanning()
+        } catch {
+            Task { @MainActor in unavailable() }
+        }
         return scanner
     }
 
     func updateUIViewController(_ controller: DataScannerViewController, context: Context) {}
 
-    func makeCoordinator() -> Coordinator { Coordinator(read: read) }
+    func makeCoordinator() -> Coordinator { Coordinator(read: read, unavailable: unavailable) }
 
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         let read: (String) -> Void
+        let unavailable: () -> Void
         private var last: String?
 
-        init(read: @escaping (String) -> Void) { self.read = read }
+        init(read: @escaping (String) -> Void, unavailable: @escaping () -> Void) {
+            self.read = read
+            self.unavailable = unavailable
+        }
+
+        func dataScanner(_ dataScanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+            unavailable()
+        }
 
         func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
             for item in addedItems {

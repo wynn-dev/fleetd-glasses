@@ -93,7 +93,11 @@ private func ids() -> () -> String {
     @Test func opensAChatAndWatchesIt() async throws {
         try await openInventory()
         #expect(hub.watching == [inventory])
-        #expect(hub.calls("chat_history") == [json(#"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"limit":60}"#)])
+        // The newest page, then what waits on a person however far back.
+        #expect(hub.calls("chat_history") == [
+            json(#"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"limit":60}"#),
+            json(#"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"limit":50,"waiting":true}"#),
+        ])
         let log = try #require(workspace.chats[inventory])
         #expect(!log.loading)
         #expect(log.messages.count == 7)
@@ -117,6 +121,79 @@ private func ids() -> () -> String {
         #expect(hub.calls("chat_send") == [json(#"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"text":"Lean","clientRequestId":"id-1","replyTo":{"messageId":"m2","part":1},"tz":"\#(TimeZone.current.identifier)"}"#)])
         // Answered: the card closes, the others stay.
         #expect(workspace.openAsks(inventory).map(\.id) == ["m5#0", "m6#0"])
+    }
+
+    @Test func tellsATeammatesAskFromOnesOwn() async throws {
+        hub.answer("hub_info", #"{"me":{"personId":"p1","name":"Sam","role":"admin"},"protocol":1}"#)
+        await workspace.readMe()
+        try await openInventory()
+        let asks = workspace.openAsks(inventory)
+        // The deploy question is Kim's: it stays open, but not for Sam to answer.
+        #expect(asks.map(\.id) == ["m2#1", "m5#0", "m6#0"])
+        #expect(asks.map { $0.isFor(workspace.me) } == [true, false, true])
+        #expect(asks[1].for?.name == "Kim")
+    }
+
+    @Test func aBotWaitingOnlyOnATeammateDoesntWaitOnYou() async throws {
+        hub.answer("hub_info", #"{"me":{"personId":"p1","name":"Sam"}}"#)
+        await workspace.readMe()
+        let docs = ProjectRef(machineId: "devbox", projectId: "docs")
+        workspace.apply(.event(event(seq: 50, type: "chat.waiting", data: #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"lastSeq":9,"leadWorking":false,"needsYou":true,"needsYouFor":["p2"]}"#)))
+        #expect(workspace.bot(docs)?.activity == .idle)
+        workspace.apply(.event(event(seq: 51, type: "chat.waiting", data: #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"lastSeq":10,"leadWorking":false,"needsYou":true,"needsYouFor":["p2","p1"]}"#)))
+        #expect(workspace.bot(docs)?.activity == .needsYou)
+    }
+
+    @Test func findsAnApprovalOlderThanTheNewestPage() async throws {
+        // The newest page holds only the person's latest message; the approval is far back.
+        hub.answer("chat_history", #"{"messages":[{"messageId":"m90","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":90,"author":"human","state":"final","text":"Anything else?","createdAt":"2026-10-28T13:00:00Z"}],"moreBefore":true,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":90,"leadWorking":false,"needsYou":true,"openItems":[{"kind":"command_approval","messageId":"m6"}]}}"#)
+        hub.answer("chat_history", #"{"messages":[{"messageId":"m6","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":7,"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z","item":{"kind":"command_approval","requestId":"Q7","machineId":"devbox","state":"open","gated":{"argv":["./deploy.sh","--prod"],"class":"prod_write","reason":"Deploy the stock changes","timeoutSec":600}}}],"moreBefore":false,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":90,"leadWorking":false,"needsYou":true}}"#)
+        await workspace.open(inventory)
+        #expect(workspace.openAsks(inventory).map(\.id) == ["m6#0"])
+        // Answered elsewhere: its new state arrives live and closes it.
+        let closed = #"{"messageId":"m6","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":7,"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z","item":{"kind":"command_approval","requestId":"Q7","machineId":"devbox","state":"denied"}}"#
+        workspace.apply(.event(event(seq: 70, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m6","seq":7,"author":"lead","state":"final","message":\#(closed)}"#)))
+        #expect(workspace.openAsks(inventory).isEmpty)
+    }
+
+    @Test func theHubsCopyOfASendSettlesItEvenAfterItFailed() async throws {
+        try await openInventory()
+        // The link dropped after the hub took it: the call failed here.
+        hub.fail("chat_send", HubError(code: "disconnected", message: "The connection to the workspace dropped."))
+        await workspace.send("Status?", to: inventory)
+        #expect(workspace.chats[inventory]?.outgoing.count == 1)
+        // Back: the hub's copy carries the id under this device's key.
+        let echo = #"{"messageId":"m8","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":8,"author":"human","state":"final","text":"Status?","createdAt":"2026-10-28T12:10:00Z","clientRequestId":"key_abc:id-1"}"#
+        hub.answer("chat_history", #"{"messages":[\#(echo)],"moreBefore":true,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":8,"leadWorking":true,"needsYou":false}}"#)
+        await workspace.open(inventory)
+        let log = try #require(workspace.chats[inventory])
+        #expect(log.outgoing.isEmpty)
+        #expect(log.messages.filter { $0.text == "Status?" }.count == 1)
+    }
+
+    @Test func aLiveEchoSettlesASendBeforeItsResult() async throws {
+        try await openInventory()
+        hub.fail("chat_send", HubError(code: "disconnected", message: "The connection to the workspace dropped."))
+        await workspace.send("Status?", to: inventory)
+        let echo = #"{"messageId":"m8","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":8,"author":"human","state":"final","text":"Status?","createdAt":"2026-10-28T12:10:00Z","clientRequestId":"key_abc:id-1"}"#
+        workspace.apply(.event(event(seq: 63, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m8","seq":8,"author":"human","state":"final","message":\#(echo)}"#)))
+        #expect(workspace.chats[inventory]?.outgoing.isEmpty == true)
+    }
+
+    @Test func theLeadsReplyEndsWhyItWaited() async throws {
+        try await openInventory()
+        hub.answer("chat_send", #"{"message":{"messageId":"m8","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":8,"author":"human","state":"final","text":"Status?","createdAt":"2026-10-28T12:10:00Z","clientRequestId":"key_abc:id-1"},"leadWaiting":"The lead's machine is offline."}"#)
+        await workspace.send("Status?", to: inventory)
+        #expect(workspace.chats[inventory]?.leadWaiting == "The lead's machine is offline.")
+        let reply = #"{"messageId":"m9","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":9,"author":"lead","state":"final","text":"lab-ok","createdAt":"2026-10-28T12:21:00Z"}"#
+        workspace.apply(.event(event(seq: 64, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m9","seq":9,"author":"lead","state":"final","message":\#(reply)}"#)))
+        #expect(workspace.chats[inventory]?.leadWaiting == nil)
+    }
+
+    @Test func aMessageWaitingOnAComputerSaysWhich() {
+        var log = ChatLog()
+        log.messages = [ChatMessage(messageId: "m1", projectRef: inventory, seq: 1, author: "human", text: "Hi", createdAt: "2026-10-28T12:10:00Z", waitingOn: "devbox")]
+        #expect(log.leadWaiting == "Waiting for devbox to come back online.")
     }
 
     @Test func aMessageNotReplyingClosesOnlyTheAsksItsWriterOwns() {

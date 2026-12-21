@@ -17,7 +17,8 @@ final class AppModel {
     let voice: VoiceLink
     private(set) var workspace: Workspace?
     var pairing: PairingState = .idle
-    /// A pairing link opened from outside while already paired: pairing again replaces the workspace, so it asks.
+    /// A pairing link opened from outside the app (iOS's Camera, a page, a message): someone else may run its hub, so
+    /// it asks before pairing, as fleetd's phone app does; while paired, pairing replaces the workspace.
     var pendingLink: PairLink?
     /// The bots list's navigation: the chat on screen, when one is.
     var path: [ProjectRef] = []
@@ -33,6 +34,9 @@ final class AppModel {
         if let paired = store.load() { connect(paired) }
     }
 
+    /// Why pairing failed, when it did.
+    var pairFailure: PairFailure? { if case .failed(let failure) = pairing { failure } else { nil } }
+
     /// The chat on screen: its lead's replies are spoken and shown on the glasses.
     var activeBot: ProjectRef? { path.last }
 
@@ -45,19 +49,14 @@ final class AppModel {
         case .failure(let failure):
             if workspace == nil { pairing = .failed(failure) }
         case .success(let link):
-            if workspace == nil {
-                Task { await pair(hub: link.hub, code: link.code) }
-            } else {
-                pendingLink = link
-            }
+            pendingLink = link
         }
     }
 
-    /// Pairs with the workspace the pending link names, replacing this one.
+    /// Pairs with the workspace the pending link names. One paired already stays until the new one is paired and kept.
     func confirmPendingLink() {
         guard let link = pendingLink else { return }
         pendingLink = nil
-        unpair()
         Task { await pair(hub: link.hub, code: link.code) }
     }
 
@@ -69,12 +68,15 @@ final class AppModel {
             pairing = .failed(failure)
         case .success(let paired):
             do {
+                // Replaces the key only once the new one is kept: a failure leaves the paired workspace as it was.
                 try store.save(paired)
             } catch {
                 pairing = .failed(PairFailure(message: "This iPhone couldn't keep the workspace's key in its keychain.", fix: "Show a new code on the workspace and try again."))
                 return
             }
             pairing = .idle
+            workspace?.disconnect()
+            path = []
             connect(paired)
         }
     }

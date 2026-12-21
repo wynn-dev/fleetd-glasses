@@ -9,6 +9,8 @@ public struct Bot: Identifiable, Equatable, Sendable {
     public var color: String?
     public var lastActivityAt: String
     public var chat: ProjectChatState?
+    /// This device's person (hub_info's `me`): a teammate's ask doesn't wait on them.
+    public var me: String?
 
     public var id: ProjectRef { ref }
 
@@ -24,7 +26,7 @@ public struct Bot: Identifiable, Equatable, Sendable {
 
     public var activity: Activity {
         guard let chat else { return .idle }
-        if chat.needsYou { return .needsYou }
+        if chat.waitsOn(me) { return .needsYou }
         if chat.leadWorking { return .working }
         if chat.leadAsleep == true { return .asleep }
         return .idle
@@ -68,13 +70,31 @@ public struct ChatLog: Equatable, Sendable {
     public var loading = true
     public var moreBefore = false
     public var error: String?
-    /// Why the lead doesn't have the last message yet, with the fix.
-    public var leadWaiting: String?
+    /// What waits on a person however far back (`chat_history` with `waiting`): open cards and unanswered questions,
+    /// though their page isn't loaded.
+    public var waiting: [ChatMessage] = []
+    /// Why the lead didn't have a sent message yet, by its id (`chat_send`'s `leadWaiting`).
+    var said: [String: String] = [:]
 
     public init() {}
 
+    /// Why the lead doesn't have the newest message yet, with the fix: only while that newest message is the person's
+    /// (the phone app's leadWaitingFor). The lead's reply ends it.
+    public var leadWaiting: String? {
+        guard let newest = messages.last, newest.author == "human" else { return nil }
+        if let machine = newest.waitingOn { return "Waiting for \(machine) to come back online." }
+        return said[newest.messageId]
+    }
+
+    /// The messages the hub has settle the rows sent with their ids, failed ones too: the hub has them.
+    mutating func settle(_ arrived: [ChatMessage]) {
+        let sent = Set(arrived.compactMap(\.sentAs))
+        if !sent.isEmpty { outgoing.removeAll { sent.contains($0.id) } }
+    }
+
     mutating func upsert(_ message: ChatMessage) {
-        if let id = message.clientRequestId { outgoing.removeAll { $0.id == id } }
+        settle([message])
+        if let at = waiting.firstIndex(where: { $0.messageId == message.messageId }) { waiting[at] = message }
         if let at = messages.firstIndex(where: { $0.messageId == message.messageId }) {
             messages[at] = message
         } else if let after = messages.lastIndex(where: { $0.seq < message.seq }) {
@@ -94,6 +114,8 @@ public final class Workspace {
     public private(set) var bots: [Bot] = []
     /// Whether a snapshot has come since pairing: until then the bots list is still loading.
     public private(set) var loaded = false
+    /// This device's person (hub_info's `me`), once read: who the asks addressed to someone are for.
+    public private(set) var me: String?
     public private(set) var chats: [ProjectRef: ChatLog] = [:]
 
     /// A lead's final message arrived live (not one read from history): where voice speaks it and the glasses show it.
@@ -143,9 +165,11 @@ public final class Workspace {
 
     public func bot(_ ref: ProjectRef) -> Bot? { bots.first { $0.ref == ref } }
 
-    /// The asks open in a loaded chat, oldest first.
+    /// The asks open in a loaded chat, oldest first, however far back: some may be a teammate's (`OpenAsk.isFor`).
     public func openAsks(_ ref: ProjectRef) -> [OpenAsk] {
-        OpenAsks.find(in: chats[ref]?.messages ?? [])
+        guard let log = chats[ref] else { return [] }
+        let loaded = Set(log.messages.map(\.messageId))
+        return OpenAsks.find(in: log.messages + log.waiting.filter { !loaded.contains($0.messageId) })
     }
 
     // MARK: - Frames
@@ -155,6 +179,7 @@ public final class Workspace {
         switch frame {
         case .phase(let phase):
             self.phase = phase
+            if phase == .live, me == nil { Task { await readMe() } }
         case .snapshot(let snapshot):
             apply(snapshot)
         case .event(let event):
@@ -164,10 +189,17 @@ public final class Workspace {
         }
     }
 
+    /// Who this device's person is (`hub_info`), so a teammate's asks don't read as waiting on them.
+    public func readMe() async {
+        guard let info = try? await hub.call("hub_info", NoInput(), as: HubInfoOutput.self), let me = info.me?.personId else { return }
+        self.me = me
+        for at in bots.indices { bots[at].me = me }
+    }
+
     private func apply(_ snapshot: FleetSnapshot) {
         let states = Dictionary((snapshot.chats ?? []).map { ($0.projectRef, $0) }, uniquingKeysWith: { _, new in new })
         bots = snapshot.projects.filter { $0.archivedAt == nil }.map {
-            Bot(ref: $0.ref, title: $0.title, color: $0.avatarColor, lastActivityAt: $0.lastActivityAt, chat: states[$0.ref])
+            Bot(ref: $0.ref, title: $0.title, color: $0.avatarColor, lastActivityAt: $0.lastActivityAt, chat: states[$0.ref], me: me)
         }
         sortBots()
         loaded = true
@@ -250,10 +282,14 @@ public final class Workspace {
     private func load(_ ref: ProjectRef) async {
         do {
             let page = try await hub.call("chat_history", ChatHistoryInput(projectRef: ref, limit: 60), as: ChatHistoryOutput.self)
+            // What waits on a person further back than this page: an approval, a question.
+            let waiting = try? await hub.call("chat_history", ChatHistoryInput(projectRef: ref, limit: 50, waiting: true), as: ChatHistoryOutput.self)
             var log = chats[ref] ?? ChatLog()
-            // Messages read while the page was on its way are kept: the page may predate them.
+            // Messages read while the pages were on their way are kept: the page may predate them.
             let newer = log.messages.filter { message in !page.messages.contains { $0.messageId == message.messageId } && message.seq > (page.messages.last?.seq ?? 0) }
             log.messages = page.messages + newer
+            if let waiting { log.waiting = waiting.messages }
+            log.settle(page.messages)
             for message in page.messages where message.author == "lead" { announced.insert(message.messageId) }
             log.moreBefore = page.moreBefore
             log.loading = false
@@ -294,7 +330,7 @@ public final class Workspace {
             let input = ChatSendInput(projectRef: ref, text: outgoing.text, clientRequestId: id, attachments: attachments, replyTo: replyTo, tz: TimeZone.current.identifier)
             let sent = try await hub.call("chat_send", input, as: ChatSendOutput.self)
             chats[ref, default: ChatLog()].upsert(sent.message)
-            chats[ref]?.leadWaiting = sent.leadWaiting
+            chats[ref]?.said[sent.message.messageId] = sent.leadWaiting
             chats[ref]?.outgoing.removeAll { $0.id == id }
         } catch {
             if let at = chats[ref]?.outgoing.firstIndex(where: { $0.id == id }) { chats[ref]?.outgoing[at].failure = error.message }

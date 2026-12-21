@@ -6,6 +6,8 @@ struct ChatHistoryInput: Encodable {
     let projectRef: ProjectRef
     var after: Int?
     var limit: Int?
+    /// Only what waits on a person: open cards and unanswered questions, however far back.
+    var waiting: Bool?
 }
 
 struct ChatHistoryOutput: Decodable {
@@ -75,6 +77,13 @@ struct AttachmentGetOutput: Decodable {
 }
 
 struct Ignored: Decodable {}
+
+struct NoInput: Encodable {}
+
+/// `hub_info`'s answer, as far as this app reads it: who this device's person is.
+struct HubInfoOutput: Decodable {
+    let me: PersonRef?
+}
 
 /// The largest piece `attachment_part` and `attachment_put` take in one call (`ATTACHMENT_PART_BYTES`).
 public let attachmentPartBytes = 524_288

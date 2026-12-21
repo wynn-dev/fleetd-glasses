@@ -31,13 +31,14 @@ public struct KeychainCredentialStore: CredentialStore {
         return try? JSONDecoder().decode(PairedWorkspace.self, from: data)
     }
 
+    /// Replaces the kept workspace in place: if that fails, the one kept before stays.
     public func save(_ paired: PairedWorkspace) throws {
         let data = try JSONEncoder().encode(paired)
-        SecItemDelete(query as CFDictionary)
-        var q = query
-        q[kSecValueData as String] = data
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(q as CFDictionary, nil)
+        let attributes: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
+        }
         guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 

@@ -15,8 +15,16 @@ public struct OpenAsk: Identifiable, Equatable, Sendable {
     public let part: Int
     public let question: String
     public let kind: Kind
+    /// The person it is for, when the lead named one: only they answer it.
+    public let `for`: PersonRef?
 
     public var id: String { "\(messageId)#\(part)" }
+
+    /// Whether this person (`me`, hub_info's) answers it: it names no one, or them, or who they are isn't known yet.
+    public func isFor(_ me: String?) -> Bool {
+        guard let person = self.for, let me else { return true }
+        return person.personId == me
+    }
 
     public var options: [String] {
         switch kind {
@@ -36,7 +44,7 @@ public enum OpenAsks {
         var approvals: [(seq: Int, ask: OpenAsk)] = []
         for message in messages.sorted(by: { $0.seq < $1.seq }) where message.history == nil {
             if case .approval(let approval)? = message.item, approval.isOpen {
-                approvals.append((message.seq, OpenAsk(project: message.projectRef, messageId: message.messageId, part: 0, question: approval.title, kind: .approval(approval))))
+                approvals.append((message.seq, OpenAsk(project: message.projectRef, messageId: message.messageId, part: 0, question: approval.title, kind: .approval(approval), for: message.for)))
             }
             if message.author == "human" {
                 if let target = message.replyTo {
@@ -50,7 +58,7 @@ public enum OpenAsks {
                 for (index, part) in (message.parts ?? []).enumerated() {
                     guard case .ask(let question, let options)? = part.block, part.dismissed != true else { continue }
                     var entry = open[message.messageId] ?? ([:], message.for?.personId, message.seq)
-                    entry.ask[index] = OpenAsk(project: message.projectRef, messageId: message.messageId, part: index, question: question, kind: .question(options: options))
+                    entry.ask[index] = OpenAsk(project: message.projectRef, messageId: message.messageId, part: index, question: question, kind: .question(options: options), for: message.for)
                     open[message.messageId] = entry
                 }
             }

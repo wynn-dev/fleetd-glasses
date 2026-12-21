@@ -12,8 +12,16 @@ struct ChatView: View {
 
     private var log: ChatLog { workspace.chats[ref] ?? ChatLog() }
     private var bot: Bot? { workspace.bot(ref) }
-    /// What the lead waits on, oldest first: the first is pinned above the composer.
-    private var asks: [OpenAsk] { workspace.openAsks(ref) }
+    /// Everything open in the chat, oldest first, a teammate's too.
+    private var allAsks: [OpenAsk] { workspace.openAsks(ref) }
+    /// What the lead waits on this person for, oldest first: the first is pinned above the composer. A teammate's ask
+    /// stays a record in the thread, for them to answer.
+    private var asks: [OpenAsk] { allAsks.filter { $0.isFor(workspace.me) } }
+    /// The lead's newest message asks this person for an answer in words.
+    private var askedInWords: Bool {
+        guard asks.isEmpty, let last = log.messages.last, last.asksForReply else { return false }
+        return last.for.map { $0.personId == workspace.me } ?? true
+    }
 
     var body: some View {
         ScrollView {
@@ -34,7 +42,7 @@ struct ChatView: View {
                         .padding(.top, 80)
                         .padding(.horizontal, 40)
                 }
-                let open = Set(asks.map(\.id))
+                let open = Dictionary(allAsks.map { ($0.id, $0.isFor(workspace.me) ? "you" : $0.for?.name ?? "a teammate") }, uniquingKeysWith: { first, _ in first })
                 let answers = answers
                 ForEach(Array(log.messages.enumerated()), id: \.element.messageId) { index, message in
                     if let day = dayBreak(index) {
@@ -46,7 +54,7 @@ struct ChatView: View {
                         workspace: workspace,
                         open: open,
                         answers: answers,
-                        awaited: asks.isEmpty && index == log.messages.count - 1 && message.asksForReply
+                        awaited: askedInWords && index == log.messages.count - 1
                     )
                 }
                 ForEach(log.outgoing) { outgoing in
@@ -81,7 +89,7 @@ struct ChatView: View {
                         .padding(.horizontal, 20)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Composer(workspace: workspace, ref: ref, botTitle: bot?.title ?? "lead", asked: asks.isEmpty && log.messages.last?.asksForReply == true, focused: $writing)
+                Composer(workspace: workspace, ref: ref, botTitle: bot?.title ?? "lead", asked: askedInWords, focused: $writing)
             }
             .animation(.smooth(duration: 0.3), value: asks.first?.id)
             .animation(.smooth(duration: 0.25), value: writing)
@@ -176,8 +184,8 @@ private struct MessageRow: View {
     let message: ChatMessage
     let spacing: CGFloat
     let workspace: Workspace
-    /// The ids of the asks still open (`messageId#part`).
-    let open: Set<String>
+    /// The asks still open (`messageId#part`), each with who it waits on: "you", or the teammate it is for.
+    let open: [String: String]
     /// The person's replies to asks, by the ask's id.
     let answers: [String: String]
     /// The lead's newest message, a question it waits on an answer to.
@@ -186,7 +194,7 @@ private struct MessageRow: View {
     var body: some View {
         VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
             if case .approval(let approval)? = message.item {
-                AskRecord(approval: approval, open: open.contains("\(message.messageId)#0"))
+                AskRecord(approval: approval, waitingOn: open["\(message.messageId)#0"])
             } else if message.author == "system" {
                 Text(message.text)
                     .font(.footnote)
@@ -218,7 +226,7 @@ private struct MessageRow: View {
         case .words(let words, _):
             WordsBubble(words: words, mine: mine, streaming: !message.isFinal)
         case .ask(let question, let options, let part, let dismissed):
-            AskRecord(question: question, options: options, open: open.contains("\(message.messageId)#\(part)"), dismissed: dismissed, answer: answers["\(message.messageId)#\(part)"])
+            AskRecord(question: question, options: options, waitingOn: open["\(message.messageId)#\(part)"], dismissed: dismissed, answer: answers["\(message.messageId)#\(part)"])
         case .image(let attachmentId):
             RemoteImage(workspace: workspace, ref: message.projectRef, attachmentId: attachmentId)
         case .file(let attachment):

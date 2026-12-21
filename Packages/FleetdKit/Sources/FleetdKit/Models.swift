@@ -49,8 +49,10 @@ public struct ProjectChatState: Codable, Sendable, Equatable {
     public let leadAsleep: Bool?
     public let status: ChatStatusLine?
     public let openItems: [ChatOpenItem]?
+    /// Who what waits is for, when `needsYou`: absent, it waits on everyone.
+    public let needsYouFor: [String]?
 
-    public init(projectRef: ProjectRef, lastSeq: Int, lastMessageAt: String? = nil, leadWorking: Bool = false, needsYou: Bool = false, leadAsleep: Bool? = nil, status: ChatStatusLine? = nil, openItems: [ChatOpenItem]? = nil) {
+    public init(projectRef: ProjectRef, lastSeq: Int, lastMessageAt: String? = nil, leadWorking: Bool = false, needsYou: Bool = false, leadAsleep: Bool? = nil, status: ChatStatusLine? = nil, openItems: [ChatOpenItem]? = nil, needsYouFor: [String]? = nil) {
         self.projectRef = projectRef
         self.lastSeq = lastSeq
         self.lastMessageAt = lastMessageAt
@@ -59,6 +61,15 @@ public struct ProjectChatState: Codable, Sendable, Equatable {
         self.leadAsleep = leadAsleep
         self.status = status
         self.openItems = openItems
+        self.needsYouFor = needsYouFor
+    }
+
+    /// Whether the lead waits on this person (`me`, hub_info's): it needs someone, and them among those it is for, or
+    /// no one in particular, or who they are isn't known yet (the phone app's waitsOnMe).
+    public func waitsOn(_ me: String?) -> Bool {
+        guard needsYou else { return false }
+        guard let needsYouFor, let me else { return true }
+        return needsYouFor.contains(me)
     }
 }
 
@@ -166,6 +177,8 @@ public struct ChatPart: Decodable, Sendable, Equatable {
 public struct CommandApproval: Decodable, Sendable, Equatable {
     public let requestId: String
     public let state: String
+    /// Where it runs, or the machine of the session that asks.
+    public let machineId: String?
     public let gated: Gated?
     public let taskGated: TaskGated?
     public let permission: Permission?
@@ -176,6 +189,7 @@ public struct CommandApproval: Decodable, Sendable, Equatable {
     public struct Gated: Decodable, Sendable, Equatable {
         public let argv: [String]
         public let reason: String
+        public let cwd: String?
     }
 
     public struct TaskGated: Decodable, Sendable, Equatable {
@@ -183,12 +197,17 @@ public struct CommandApproval: Decodable, Sendable, Equatable {
         public let reason: String
         public let confirmationId: String
         public let machineName: String
+        public let cwd: String?
     }
 
     public struct Permission: Decodable, Sendable, Equatable {
         public let toolName: String
         public let summary: String
         public let site: String?
+        /// The tool's input exactly as it runs once approved.
+        public let input: JSONValue?
+        /// An integration's own account of who it reaches and what it says or changes: this app doesn't draw it.
+        public let preview: JSONValue?
     }
 
     public struct Purchase: Decodable, Sendable, Equatable {
@@ -213,11 +232,42 @@ public struct CommandApproval: Decodable, Sendable, Equatable {
         return "Approve this step"
     }
 
-    /// Exactly what runs, when it is a command.
+    /// Exactly what runs, whole: a command, or a tool with its input.
     public var command: String? {
-        if let argv = gated?.argv ?? taskGated?.argv { return argv.joined(separator: " ") }
-        if let permission, permission.site == nil { return "\(permission.toolName): \(permission.summary)" }
+        if let argv = gated?.argv ?? taskGated?.argv { return argv.map(Self.quoted).joined(separator: " ") }
+        if let permission, permission.site == nil {
+            guard let input = permission.input else { return "\(permission.toolName): \(permission.summary)" }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let json = (try? encoder.encode(input)).map { String(decoding: $0, as: UTF8.self) } ?? permission.summary
+            return "\(permission.toolName)\n\(json)"
+        }
         return nil
+    }
+
+    /// One argument as a shell reads it back: quoted when it holds a space or anything a shell treats specially.
+    static func quoted(_ arg: String) -> String {
+        if !arg.isEmpty, arg.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_@%+=:,./-".contains($0)) }) { return arg }
+        return "'" + arg.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
+    /// Where it runs: the linked computer and the folder, when the request names them.
+    public var place: String? {
+        if let taskGated {
+            return taskGated.cwd.map { "On \(taskGated.machineName), in \($0)" } ?? "On \(taskGated.machineName)"
+        }
+        guard gated != nil, let machineId else { return nil }
+        return gated?.cwd.map { "On \(machineId), in \($0)" } ?? "On \(machineId)"
+    }
+
+    /// Whether this app shows all an approval rests on (what runs, and where): a command, a site, or a tool's input.
+    /// An integration's preview, a purchase, a secure input, or a kind this app doesn't know is approved in the fleetd
+    /// app, which shows it whole; here it can only be denied.
+    public var approvableHere: Bool {
+        if gated != nil { return true }
+        if let taskGated { return taskGated.cwd != nil }
+        if let permission { return permission.preview == nil }
+        return false
     }
 }
 
@@ -254,12 +304,16 @@ public struct ChatMessage: Decodable, Sendable, Equatable, Identifiable {
     public let `for`: PersonRef?
     /// A message from before the chat existed.
     public let history: String?
+    /// A person's message not yet delivered: the machine it waits on to come back online.
+    public let waitingOn: String?
 
     public var id: String { messageId }
     public var isFinal: Bool { state != "streaming" }
     public var date: Date? { Timestamp.date(createdAt) }
+    /// The `clientRequestId` this device sent it with: the hub gives it back as `<key id>:<id>`.
+    public var sentAs: String? { clientRequestId.map { id in id.firstIndex(of: ":").map { String(id[id.index(after: $0)...]) } ?? id } }
 
-    public init(messageId: String, projectRef: ProjectRef, seq: Int, author: String, state: String = "final", text: String, createdAt: String, parts: [ChatPart]? = nil, attachments: [AttachmentRef]? = nil, item: ChatInlineItem? = nil, replyTo: ChatReplyTo? = nil, clientRequestId: String? = nil, person: PersonRef? = nil, for forPerson: PersonRef? = nil, history: String? = nil) {
+    public init(messageId: String, projectRef: ProjectRef, seq: Int, author: String, state: String = "final", text: String, createdAt: String, parts: [ChatPart]? = nil, attachments: [AttachmentRef]? = nil, item: ChatInlineItem? = nil, replyTo: ChatReplyTo? = nil, clientRequestId: String? = nil, person: PersonRef? = nil, for forPerson: PersonRef? = nil, history: String? = nil, waitingOn: String? = nil) {
         self.messageId = messageId
         self.projectRef = projectRef
         self.seq = seq
@@ -275,6 +329,7 @@ public struct ChatMessage: Decodable, Sendable, Equatable, Identifiable {
         self.person = person
         self.for = forPerson
         self.history = history
+        self.waitingOn = waitingOn
     }
 }
 
