@@ -1,0 +1,202 @@
+{
+ "messages": [
+  {
+   "messageId": "m1",
+   "projectRef": {
+    "machineId": "devbox",
+    "projectId": "inventory"
+   },
+   "seq": 1,
+   "author": "human",
+   "state": "final",
+   "text": "Plan the dev block.",
+   "createdAt": "2026-10-28T10:00:00Z",
+   "person": {
+    "personId": "p1",
+    "name": "Sam"
+   },
+   "client": "app",
+   "delivery": "turn",
+   "clientRequestId": "r-1"
+  },
+  {
+   "messageId": "m7",
+   "projectRef": {
+    "machineId": "devbox",
+    "projectId": "inventory"
+   },
+   "seq": 2,
+   "author": "human",
+   "state": "final",
+   "text": "Here's the shelf",
+   "createdAt": "2026-10-28T10:00:01Z",
+   "attachments": [
+    {
+     "attachmentId": "att1",
+     "name": "Photo.jpg",
+     "mime": "image/jpeg",
+     "bytes": 48211,
+     "width": 1200,
+     "height": 900
+    }
+   ],
+   "person": {
+    "personId": "p1",
+    "name": "Sam"
+   }
+  },
+  {
+   "messageId": "m2",
+   "projectRef": {
+    "machineId": "devbox",
+    "projectId": "inventory"
+   },
+   "seq": 3,
+   "author": "lead",
+   "state": "final",
+   "text": "I recommend one run per tool to start 🚀.\n\n```fleetd-block\n{\"v\":1,\"kind\":\"ask\",\"question\":\"How big should the dev block be?\",\"options\":[\"Lean\",\"Full\",\"Full, run 3 at a time\"]}\n```\n\nTell me and I'll set it up.",
+   "createdAt": "2026-10-28T10:00:05.120Z",
+   "answers": {
+    "messageId": "m1",
+    "quote": "Plan the dev block."
+   },
+   "parts": [
+    {
+     "start": 0,
+     "end": 41
+    },
+    {
+     "start": 41,
+     "end": 179,
+     "block": {
+      "v": 1,
+      "kind": "ask",
+      "question": "How big should the dev block be?",
+      "options": [
+       "Lean",
+       "Full",
+       "Full, run 3 at a time"
+      ]
+     }
+    },
+    {
+     "start": 179,
+     "end": 208
+    }
+   ]
+  },
+  {
+   "messageId": "m3",
+   "projectRef": {
+    "machineId": "devbox",
+    "projectId": "inventory"
+   },
+   "seq": 4,
+   "author": "lead",
+   "state": "final",
+   "text": "Here is the chart.",
+   "createdAt": "2026-10-28T10:01:00Z",
+   "parts": [
+    {
+     "start": 0,
+     "end": 18
+    },
+    {
+     "start": 18,
+     "end": 18,
+     "block": {
+      "v": 1,
+      "kind": "chart",
+      "series": []
+     }
+    }
+   ]
+  },
+  {
+   "messageId": "m4",
+   "projectRef": {
+    "machineId": "devbox",
+    "projectId": "inventory"
+   },
+   "seq": 5,
+   "author": "system",
+   "state": "final",
+   "text": "Added the repo api",
+   "createdAt": "2026-10-28T10:02:00Z",
+   "setupChanged": {
+    "kind": "repo_added"
+   }
+  },
+  {
+   "messageId": "m5",
+   "projectRef": {
+    "machineId": "devbox",
+    "projectId": "inventory"
+   },
+   "seq": 6,
+   "author": "lead",
+   "state": "final",
+   "text": "Should I deploy now?",
+   "createdAt": "2026-10-28T10:03:00Z",
+   "parts": [
+    {
+     "start": 0,
+     "end": 19,
+     "block": {
+      "v": 1,
+      "kind": "ask",
+      "question": "Deploy the stock changes to production?"
+     }
+    }
+   ],
+   "for": {
+    "personId": "p2",
+    "name": "Kim"
+   }
+  },
+  {
+   "messageId": "m6",
+   "projectRef": {
+    "machineId": "devbox",
+    "projectId": "inventory"
+   },
+   "seq": 7,
+   "author": "lead",
+   "state": "final",
+   "text": "",
+   "createdAt": "2026-10-28T12:00:00Z",
+   "item": {
+    "kind": "command_approval",
+    "requestId": "Q7",
+    "machineId": "devbox",
+    "state": "open",
+    "gated": {
+     "argv": [
+      "./deploy.sh",
+      "--prod"
+     ],
+     "class": "prod_write",
+     "reason": "Deploy the stock changes",
+     "timeoutSec": 600
+    }
+   }
+  }
+ ],
+ "moreBefore": false,
+ "moreAfter": false,
+ "state": {
+  "projectRef": {
+   "machineId": "devbox",
+   "projectId": "inventory"
+  },
+  "lastSeq": 7,
+  "leadWorking": false,
+  "needsYou": true,
+  "openItems": [
+   {
+    "kind": "command_approval",
+    "messageId": "m6"
+   }
+  ]
+ }
+}
