@@ -20,9 +20,10 @@ public struct OpenAsk: Identifiable, Equatable, Sendable {
 
     public var id: String { "\(messageId)#\(part)" }
 
-    /// Whether this person (`me`, hub_info's) answers it: it names no one, or them, or who they are isn't known yet.
+    /// Whether this person (`me`, hub_info's) answers it: it names no one, or them. One that names someone is no
+    /// one's here until who this person is is known.
     public func isFor(_ me: String?) -> Bool {
-        guard let person = self.for, let me else { return true }
+        guard let person = self.for else { return true }
         return person.personId == me
     }
 

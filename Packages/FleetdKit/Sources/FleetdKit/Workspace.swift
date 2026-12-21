@@ -282,13 +282,10 @@ public final class Workspace {
     private func load(_ ref: ProjectRef) async {
         do {
             let page = try await hub.call("chat_history", ChatHistoryInput(projectRef: ref, limit: 60), as: ChatHistoryOutput.self)
-            // What waits on a person further back than this page: an approval, a question.
-            let waiting = try? await hub.call("chat_history", ChatHistoryInput(projectRef: ref, limit: 50, waiting: true), as: ChatHistoryOutput.self)
             var log = chats[ref] ?? ChatLog()
-            // Messages read while the pages were on their way are kept: the page may predate them.
+            // Messages read while the page was on its way are kept: the page may predate them.
             let newer = log.messages.filter { message in !page.messages.contains { $0.messageId == message.messageId } && message.seq > (page.messages.last?.seq ?? 0) }
             log.messages = page.messages + newer
-            if let waiting { log.waiting = waiting.messages }
             log.settle(page.messages)
             for message in page.messages where message.author == "lead" { announced.insert(message.messageId) }
             log.moreBefore = page.moreBefore
@@ -296,10 +293,27 @@ public final class Workspace {
             log.error = nil
             chats[ref] = log
             setChatState(page.state)
+            // Then what waits on a person further back than the page. Installed after the page, so what arrives live
+            // meanwhile lands on the page and wins over these older copies (openAsks prefers the loaded messages).
+            if let waiting = await readWaiting(ref) { chats[ref]?.waiting = waiting }
         } catch {
             chats[ref, default: ChatLog()].loading = false
             chats[ref, default: ChatLog()].error = error.message
         }
+    }
+
+    /// Every message that waits on a person (`chat_history` with `waiting`), oldest first: page after page back
+    /// while the hub has more, so a card of this person's lies behind a teammate's many. Nil when a page fails.
+    private func readWaiting(_ ref: ProjectRef) async -> [ChatMessage]? {
+        var all: [ChatMessage] = []
+        var before: Int?
+        for _ in 0..<20 {
+            guard let page = try? await hub.call("chat_history", ChatHistoryInput(projectRef: ref, before: before, limit: 50, waiting: true), as: ChatHistoryOutput.self) else { return nil }
+            all.insert(contentsOf: page.messages, at: 0)
+            guard page.moreBefore, let first = page.messages.first?.seq else { break }
+            before = first
+        }
+        return all
     }
 
     // MARK: - Acting
@@ -339,6 +353,7 @@ public final class Workspace {
 
     /// Answers an ask: a question with one of its options (a reply to its bubble), an approval with Approve or Deny.
     public func answer(_ ask: OpenAsk, with option: String) async throws(HubError) {
+        try own(ask)
         switch ask.kind {
         case .question:
             let id = newId()
@@ -355,8 +370,15 @@ public final class Workspace {
     /// Puts a question card away without answering it.
     public func dismiss(_ ask: OpenAsk) async throws(HubError) {
         guard case .question = ask.kind else { return }
+        try own(ask)
         _ = try await hub.call("chat_ask_dismiss", ChatAskDismissInput(projectRef: ask.project, messageId: ask.messageId, part: ask.part), as: Ignored.self)
         await fetchMessage(ask.project, id: ask.messageId)
+    }
+
+    /// Refuses an ask addressed to someone this person isn't known to be.
+    private func own(_ ask: OpenAsk) throws(HubError) {
+        guard !ask.isFor(me) else { return }
+        throw HubError(code: "not_yours", message: "This one is for \(ask.for?.name ?? "a teammate") to answer.")
     }
 
     private func fetchMessage(_ ref: ProjectRef, id: String) async {

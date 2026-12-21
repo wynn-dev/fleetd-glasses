@@ -4,6 +4,7 @@ import Foundation
 
 struct ChatHistoryInput: Encodable {
     let projectRef: ProjectRef
+    var before: Int?
     var after: Int?
     var limit: Int?
     /// Only what waits on a person: open cards and unanswered questions, however far back.

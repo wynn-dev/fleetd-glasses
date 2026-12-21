@@ -47,8 +47,8 @@ struct RootView: View {
             model.pendingLink.map { "Connect to \(Self.host($0.hub))?" } ?? "",
             isPresented: Binding(get: { model.pendingLink != nil }, set: { if !$0 { model.pendingLink = nil } }),
             presenting: model.pendingLink
-        ) { _ in
-            Button("Connect") { model.confirmPendingLink() }
+        ) { link in
+            Button("Connect") { model.confirm(link) }
             Button("Cancel", role: .cancel) { model.pendingLink = nil }
         } message: { link in
             if let current = model.workspace?.paired.hubName {

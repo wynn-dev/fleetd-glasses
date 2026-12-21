@@ -7,13 +7,18 @@ final class FakeHub: HubCalling, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [(tool: String, input: JSONValue)] = []
     private var answers: [String: [Result<JSONValue, HubError>]] = [:]
+    private var during: [String: [(@Sendable () async -> Void)?]] = [:]
     private(set) var watching: [ProjectRef?] = []
     private(set) var resyncs = 0
 
     /// The next call of `tool` answers this (JSON text, or an error).
-    func answer(_ tool: String, _ json: String) {
+    /// `meanwhile` runs while that call is on its way, before it answers: what arrives live in between.
+    func answer(_ tool: String, _ json: String, meanwhile: (@Sendable () async -> Void)? = nil) {
         let value = try! JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
-        lock.withLock { answers[tool, default: []].append(.success(value)) }
+        lock.withLock {
+            answers[tool, default: []].append(.success(value))
+            during[tool, default: []].append(meanwhile)
+        }
     }
 
     func answer(_ tool: String, data: Data) {
@@ -22,7 +27,10 @@ final class FakeHub: HubCalling, @unchecked Sendable {
     }
 
     func fail(_ tool: String, _ error: HubError) {
-        lock.withLock { answers[tool, default: []].append(.failure(error)) }
+        lock.withLock {
+            answers[tool, default: []].append(.failure(error))
+            during[tool, default: []].append(nil)
+        }
     }
 
     func calls(_ tool: String) -> [JSONValue] {
@@ -30,7 +38,14 @@ final class FakeHub: HubCalling, @unchecked Sendable {
     }
 
     func call(_ tool: String, _ input: JSONValue, timeout: Duration) async -> Result<JSONValue, HubError> {
-        lock.withLock {
+        let meanwhile: (@Sendable () async -> Void)? = lock.withLock {
+            guard var queue = during[tool], !queue.isEmpty else { return nil }
+            let next = queue.removeFirst()
+            during[tool] = queue
+            return next
+        }
+        await meanwhile?()
+        return lock.withLock {
             recorded.append((tool, input))
             guard var queue = answers[tool], !queue.isEmpty else {
                 return .failure(HubError(code: "unexpected", message: "The test didn't expect \(tool)."))
@@ -132,6 +147,44 @@ private func ids() -> () -> String {
         #expect(asks.map(\.id) == ["m2#1", "m5#0", "m6#0"])
         #expect(asks.map { $0.isFor(workspace.me) } == [true, false, true])
         #expect(asks[1].for?.name == "Kim")
+        await #expect(throws: HubError(code: "not_yours", message: "This one is for Kim to answer.")) {
+            try await workspace.answer(asks[1], with: "Approve")
+        }
+        #expect(hub.calls("chat_send").isEmpty)
+    }
+
+    @Test func anAskForSomeoneIsNoOnesUntilWhoYouAreIsKnown() async throws {
+        // hub_info hasn't answered: only the asks that name no one can be answered.
+        try await openInventory()
+        #expect(workspace.openAsks(inventory).map { $0.isFor(workspace.me) } == [true, false, true])
+    }
+
+    @Test func readsWaitingPagesBackUntilTheHubHasNoMore() async throws {
+        let teammates = (40..<90).map { seq in #"{"messageId":"w\#(seq)","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":\#(seq),"author":"lead","state":"final","text":"?","createdAt":"2026-10-28T12:00:00Z","parts":[{"start":0,"end":1,"block":{"v":1,"kind":"ask","question":"Ship it?"}}],"for":{"personId":"p2","name":"Kim"}}"# }
+        let mine = #"{"messageId":"m6","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":7,"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z","item":{"kind":"command_approval","requestId":"Q7","machineId":"devbox","state":"open","gated":{"argv":["./deploy.sh"],"class":"prod_write","reason":"Deploy","timeoutSec":600}}}"#
+        let state = #""state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":200,"leadWorking":false,"needsYou":true}"#
+        hub.answer("hub_info", #"{"me":{"personId":"p1","name":"Sam"}}"#)
+        await workspace.readMe()
+        hub.answer("chat_history", #"{"messages":[],"moreBefore":true,\#(state)}"#)
+        hub.answer("chat_history", #"{"messages":[\#(teammates.joined(separator: ","))],"moreBefore":true,\#(state)}"#)
+        hub.answer("chat_history", #"{"messages":[\#(mine)],"moreBefore":false,\#(state)}"#)
+        await workspace.open(inventory)
+        #expect(hub.calls("chat_history").last?["before"] == .number(40))
+        #expect(workspace.openAsks(inventory).filter { $0.isFor(workspace.me) }.map(\.id) == ["m6#0"])
+    }
+
+    @Test func keepsWhatArrivedLiveWhileTheWaitingPageLoaded() async throws {
+        let streaming = #"{"messageId":"m9","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":9,"author":"lead","state":"streaming","text":"Work","createdAt":"2026-10-28T12:20:00Z"}"#
+        let final = #"{"messageId":"m9","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":9,"author":"lead","state":"final","text":"Working on it now.","createdAt":"2026-10-28T12:20:00Z"}"#
+        let state = #""state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":9,"leadWorking":true,"needsYou":false}"#
+        let workspace = workspace
+        let finished = HubEvent.test(seq: 70, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m9","seq":9,"author":"lead","state":"final","message":\#(final)}"#)
+        hub.answer("chat_history", #"{"messages":[\#(streaming)],"moreBefore":false,\#(state)}"#)
+        // The reply finishes while the waiting page is on its way.
+        hub.answer("chat_history", #"{"messages":[],"moreBefore":false,\#(state)}"#, meanwhile: { await MainActor.run { workspace.apply(.event(finished)) } })
+        await workspace.open(inventory)
+        #expect(workspace.chats[inventory]?.messages.last?.text == "Working on it now.")
+        #expect(workspace.chats[inventory]?.messages.last?.isFinal == true)
     }
 
     @Test func aBotWaitingOnlyOnATeammateDoesntWaitOnYou() async throws {
@@ -291,6 +344,12 @@ private func ids() -> () -> String {
     }
 
     private func event(seq: Int, type: String, data: String) -> HubEvent {
+        HubEvent.test(seq: seq, type: type, data: data)
+    }
+}
+
+extension HubEvent {
+    static func test(seq: Int, type: String, data: String) -> HubEvent {
         let json = #"{"seq":\#(seq),"type":"\#(type)","at":"2026-10-28T12:00:00Z","data":\#(data)}"#
         return try! JSONDecoder().decode(HubEvent.self, from: Data(json.utf8))
     }

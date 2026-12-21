@@ -49,13 +49,15 @@ final class AppModel {
         case .failure(let failure):
             if workspace == nil { pairing = .failed(failure) }
         case .success(let link):
-            pendingLink = link
+            // One question at a time: a link opened while another is still asked about is ignored, so Connect always
+            // pairs with the address it shows.
+            if pendingLink == nil { pendingLink = link }
         }
     }
 
-    /// Pairs with the workspace the pending link names. One paired already stays until the new one is paired and kept.
-    func confirmPendingLink() {
-        guard let link = pendingLink else { return }
+    /// Pairs with the workspace of the link the person was shown and confirmed. One paired already stays until the new
+    /// one is paired and kept.
+    func confirm(_ link: PairLink) {
         pendingLink = nil
         Task { await pair(hub: link.hub, code: link.code) }
     }
