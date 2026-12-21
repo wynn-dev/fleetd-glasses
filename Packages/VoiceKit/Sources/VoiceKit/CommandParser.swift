@@ -314,19 +314,24 @@ public enum CommandParser {
         return .snapshot(caption: caption(transcript, captioned(shown), tail), to: target)
     }
 
-    /// Words that open a new part of the command, after what the picture is of.
-    private static let clauseOpeners: Set<String> = [
-        "and", "then", "ask", "tell", "say", "saying", "caption", "captioned", "with", "send",
+    /// Words after which the rest is the caption for sure: "… and ask what it costs".
+    private static let captionOpeners: Set<String> = ["ask", "tell", "say", "saying", "caption", "captioned"]
+
+    /// Words that may start a question about the picture: "… of this cable, is it right for Atlas?".
+    private static let questionWords: Set<String> = [
+        "is", "are", "does", "do", "did", "can", "could", "should", "would", "will", "what", "whats", "why", "how",
+        "who", "whos", "where", "when", "which", "if", "whether",
     ]
 
-    /// Where in `words`, the words after the command, the person says who gets the picture. Only in two places, so a
-    /// bot named inside the caption ("… and ask if this is ready for Engineering") is never taken for it:
-    /// - "to Atlas" or "for Atlas" right after the command, or after what the picture is of when `subject`
-    ///   ("… of the bill to Atlas and ask what it costs");
-    /// - "send it to Atlas" as a part of its own: first, after "and" or "then", or after a comma.
+    /// Where in `words`, the words after the command, the person says who gets the picture, in this order:
+    /// - "send it to Atlas" as a part of its own (first, after "and" or "then", after a comma, or before any caption
+    ///   or question). It outranks a name before it: "… of the report for Engineering and send it to Atlas".
+    /// - "to Atlas" or "for Atlas" right after the command, or anywhere in what the picture is of when `subject`
+    ///   ("… of the invoice and receipt to Atlas"), up to where the caption starts ("… and ask what it costs").
     ///
-    /// `bot` is `nil` when they named someone there and no one bot answers to it: "to Tern" with Tern Money and Tern
-    /// Travel, or anyone at all after "send". `sent` when the command itself was "send a …".
+    /// A bot named inside the caption is only a word of it. `bot` is `nil` when who gets the picture is unclear, and
+    /// then none is taken: a name two bots share ("to Tern"), anyone after "send" who is no bot, two names, or a
+    /// name inside a question. `sent` when the command itself was "send a …".
     private static func destination(
         _ transcript: String, in words: ArraySlice<Word>, subject: Bool, sent: Bool, bots: [String]
     ) -> (range: Range<Int>, bot: String?)? {
@@ -337,19 +342,17 @@ public enum CommandParser {
             return transcript[words[index - 1].range.upperBound..<words[index].range.lowerBound].contains { ",.;:?!".contains($0) }
         }
 
-        var index = words.startIndex
-        while let word = text(index) {
-            if index > words.startIndex, !subject || clauseOpeners.contains(word) || opensPart(index) { break }
-            if word == "to" || word == "for" {
-                let name = words[(index + 1)...]
-                if let hit = BotNames.match(name, in: bots, loose: true) { return (index..<(index + 1 + hit.count), hit.name) }
-                // "Send a photo of the bill to Olympus" names someone; "take a picture of the door to the garage"
-                // does not.
-                if (sent && word == "to") || BotNames.resembles(name.first, in: bots) { return (index..<words.endIndex, nil) }
+        var caption = words.endIndex
+        var question = words.endIndex
+        for index in words.indices {
+            let word = words[index].text
+            let named = ["the", "a"].contains(text(index + 1) ?? "") ? 2 : 1
+            if captionOpeners.contains(word) || (word == "with" && text(index + named) == "caption") {
+                caption = index
+                break
             }
-            index += 1
+            if question == words.endIndex, questionWords.contains(word) { question = index }
         }
-        let subjectEnd = index
 
         for start in words.indices {
             var index = start
@@ -357,11 +360,31 @@ public enum CommandParser {
             guard text(index) == "send", ["it", "this", "that"].contains(text(index + 1) ?? ""),
                   let marker = text(index + 2), marker == "to" || marker == "for" else { continue }
             // "… and ask if I should send it to Atlas" is a question for the lead, not an order.
-            guard index > start || start == words.startIndex || start == subjectEnd || opensPart(start) else { continue }
+            guard index > start || start <= min(caption, question) || opensPart(start) else { continue }
             guard let hit = BotNames.match(words[(index + 3)...], in: bots, loose: true) else { return (start..<words.endIndex, nil) }
             return (start..<(index + 3 + hit.count), hit.name)
         }
-        return nil
+
+        var found: (range: Range<Int>, bot: String?)?
+        var index = words.startIndex
+        let end = subject ? caption : min(index + 1, words.endIndex)
+        while index < end {
+            let word = words[index].text
+            let name = words[(index + 1)...]
+            let hit = word == "to" || word == "for" ? BotNames.match(name, in: bots, loose: true) : nil
+            // "Send a photo of the bill to Olympus" names someone; "take a picture of the door to the garage"
+            // does not.
+            let names = hit != nil || (sent && word == "to")
+                || ((word == "to" || word == "for") && BotNames.resembles(name.first, in: bots))
+            guard names else {
+                index += 1
+                continue
+            }
+            guard let hit, found == nil, index < question else { return (index..<words.endIndex, nil) }
+            found = (index..<(index + 1 + hit.count), hit.name)
+            index += 1 + hit.count
+        }
+        return found
     }
 
     /// The words to keep as a caption: without the "and ask …", "saying …" or "with the caption …" in front.

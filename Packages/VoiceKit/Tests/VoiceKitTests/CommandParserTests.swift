@@ -363,10 +363,14 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Look at this wiring and send it to Atlas", .snapshot(caption: "Look at this wiring", to: "Atlas")),
         Case("Send a photo of the bill to Tern Money and ask what it costs", .snapshot(caption: "The bill. What it costs", to: "Tern Money")),
         Case("Send a picture of the rack to Engineering", .snapshot(caption: "The rack", to: "Engineering")),
+        Case("Send a photo of the invoice and receipt to Atlas", .snapshot(caption: "The invoice and receipt", to: "Atlas")),
+        Case("Send a photo of the receipt with the total to Atlas", .snapshot(caption: "The receipt with the total", to: "Atlas")),
+        Case("Take a picture of the invoice, the receipt and the total for Atlas", .snapshot(caption: "The invoice, the receipt and the total", to: "Atlas")),
+        // "Send it to …" outranks a name in what the picture is of.
+        Case("Take a picture of the report for Engineering and send it to Atlas", .snapshot(caption: "The report for Engineering", to: "Atlas")),
         // A bot named inside the caption is only a word of it: the current bot gets the picture.
         Case("Take a picture and ask if this is ready for Engineering", .snapshot(caption: "If this is ready for Engineering", to: nil)),
         Case("Take a picture of the chart and ask what it means for Engineering", .snapshot(caption: "The chart and ask what it means for Engineering", to: nil)),
-        Case("Take a picture of this cable, is it right for Atlas?", .snapshot(caption: "This cable, is it right for Atlas?", to: nil)),
         Case("Take a picture and ask if I should send it to Engineering", .snapshot(caption: "If I should send it to Engineering", to: nil)),
         Case("Look at this error and check if it applies to Engineering", .snapshot(caption: "Look at this error and check if it applies to Engineering", to: nil)),
         // A lead already addressed gets the picture, whoever else is named after.
@@ -384,6 +388,10 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Take a picture of the whiteboard and send it to Olympus", .send("Take a picture of the whiteboard and send it to Olympus", to: nil)),
         Case("Look at this and send it to Olympus", .send("Look at this and send it to Olympus", to: nil)),
         Case("Send a photo of the bill to Olympus", .send("Send a photo of the bill to Olympus", to: nil)),
+        Case("Send a photo of the invoice and receipt to Olympus", .send("Send a photo of the invoice and receipt to Olympus", to: nil)),
+        // Two names, or a name inside a question: who gets it is unclear, so no picture.
+        Case("Send a photo of the report for Engineering to Atlas", .send("Send a photo of the report for Engineering to Atlas", to: nil)),
+        Case("Take a picture of this cable, is it right for Atlas?", .send("Take a picture of this cable, is it right for Atlas?", to: nil)),
         Case("Send a photo of the bill to Olympus and ask what it costs", .send("Send a photo of the bill to Olympus and ask what it costs", to: nil)),
         // Not a snapshot.
         Case("Take a shot at fixing the tests", .send("Take a shot at fixing the tests", to: nil)),
@@ -407,6 +415,7 @@ extension Snapshots {
         "Take a picture of the whiteboard and send it to Tern",
         "Take a picture of the whiteboard for Tern",
         "Send a photo of the bill to Tern and ask what it costs",
+        "Send a photo of the invoice and receipt to Tern",
         "Take a picture of the bill to Tern and ask what it costs",
         "Look at this for Tern",
     ])

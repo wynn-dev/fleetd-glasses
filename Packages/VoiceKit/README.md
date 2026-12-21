@@ -131,10 +131,12 @@ The rules it keeps:
 - Words inside a "no" never pick it: with "Yes, ship" and "No, do not go ahead", "go ahead" is the yes. An option that
   says not to do something is picked only by its exact words, its number or a plain "no". And a "not" from the person
   never picks an option by loose words: "don't ship" is a message for the lead, not a guess.
-- A picture only goes to a bot the person named clearly, right after the command ("… of the bill to Atlas") or as
-  "send it to Atlas". "Send a photo to Tern" with both Tern Money and Tern Travel, or to a name that is no bot, takes
-  no picture: the words go to the current bot as a message. A bot named inside the caption ("… and ask if this is
-  ready for Engineering") is only a word of it, and "tell Atlas to take a picture …" always goes to Atlas.
+- A picture only goes to a bot the person named clearly: as "send it to Atlas", or as "to Atlas" / "for Atlas" right
+  after the command or after what the picture is of ("… of the invoice and receipt to Atlas"). When who gets it is
+  unclear, no picture is taken and the words go to the current bot as a message: a name two bots share ("to Tern"
+  with Tern Money and Tern Travel), a name that is no bot, two names, or a name inside a question. A bot named in
+  the caption after "ask" ("… and ask if this is ready for Engineering") is only a word of it, and "tell Atlas to
+  take a picture …" always goes to Atlas.
 
 ## VoiceSpeaker
 
