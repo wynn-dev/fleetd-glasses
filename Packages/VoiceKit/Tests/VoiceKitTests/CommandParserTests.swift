@@ -368,10 +368,8 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Take a picture of the invoice, the receipt and the total for Atlas", .snapshot(caption: "The invoice, the receipt and the total", to: "Atlas")),
         // "Send it to …" outranks a name in what the picture is of.
         Case("Take a picture of the report for Engineering and send it to Atlas", .snapshot(caption: "The report for Engineering", to: "Atlas")),
-        // A "not" in what the picture is of, or after the name, refuses no one.
-        Case("Take a picture of the part that's not working and send it to Atlas", .snapshot(caption: "The part that's not working", to: "Atlas")),
+        // A "not" after the name refuses no one.
         Case("Take a picture for Atlas, not Engineering", .snapshot(caption: "Not Engineering", to: "Atlas")),
-        Case("Take a picture and ask why it doesn't work, then send it to Atlas", .snapshot(caption: "Why it doesn't work", to: "Atlas")),
         // A bot named inside the caption is only a word of it: the current bot gets the picture.
         Case("Take a picture and ask if this is ready for Engineering", .snapshot(caption: "If this is ready for Engineering", to: nil)),
         Case("Take a picture of the chart and ask what it means for Engineering", .snapshot(caption: "The chart and ask what it means for Engineering", to: nil)),
@@ -397,7 +395,17 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Send a photo of the report for Engineering to Atlas", .send("Send a photo of the report for Engineering to Atlas", to: nil)),
         Case("Take a picture of this cable, is it right for Atlas?", .send("Take a picture of this cable, is it right for Atlas?", to: nil)),
         Case("Send a photo of the bill to Olympus and ask what it costs", .send("Send a photo of the bill to Olympus and ask what it costs", to: nil)),
-        // A name after a "not" is who must not get it: no picture.
+        // A name after a "not" is who must not get it: no picture. No pause and no "and" in between changes that,
+        // so a "not" that only describes the picture costs the picture too.
+        Case("Take a picture for Engineering but don’t, um, send it to Atlas", .send("Take a picture for Engineering but don’t, um, send it to Atlas", to: nil)),
+        Case("Take a picture for Engineering but don't go ahead and send it to Atlas", .send("Take a picture for Engineering but don't go ahead and send it to Atlas", to: nil)),
+        Case("Take a picture for Engineering but do not send it to Atlas", .send("Take a picture for Engineering but do not send it to Atlas", to: nil)),
+        Case("Take a picture for Engineering, do not, um, send it to Atlas", .send("Take a picture for Engineering, do not, um, send it to Atlas", to: nil)),
+        Case("Take a picture and ask what's wrong, but don't, um, send it to Atlas", .send("Take a picture and ask what's wrong, but don't, um, send it to Atlas", to: nil)),
+        Case("Take a picture of the bill without sending it to Atlas", .send("Take a picture of the bill without sending it to Atlas", to: nil)),
+        Case("Take a picture of the bill for everyone except for Atlas", .send("Take a picture of the bill for everyone except for Atlas", to: nil)),
+        Case("Take a picture of the part that's not working and send it to Atlas", .send("Take a picture of the part that's not working and send it to Atlas", to: nil)),
+        Case("Take a picture and ask why it doesn't work, then send it to Atlas", .send("Take a picture and ask why it doesn't work, then send it to Atlas", to: nil)),
         Case("Take a picture for Engineering but don't send it to Atlas", .send("Take a picture for Engineering but don't send it to Atlas", to: nil)),
         Case("Take a photo of the receipt, not for Atlas", .send("Take a photo of the receipt, not for Atlas", to: nil)),
         Case("Take a picture, I don't want to send it to Atlas", .send("Take a picture, I don't want to send it to Atlas", to: nil)),

@@ -331,7 +331,7 @@ public enum CommandParser {
     ///
     /// A bot named inside the caption is only a word of it. `bot` is `nil` when who gets the picture is unclear, and
     /// then none is taken: a name two bots share ("to Tern"), anyone after "send" who is no bot, two names, a name
-    /// inside a question, or a name after a "not". `sent` when the command itself was "send a …".
+    /// inside a question, or a name anywhere after a "not". `sent` when the command itself was "send a …".
     private static func destination(
         _ transcript: String, in words: ArraySlice<Word>, subject: Bool, sent: Bool, bots: [String]
     ) -> (range: Range<Int>, bot: String?)? {
@@ -341,8 +341,12 @@ public enum CommandParser {
             guard index > words.startIndex else { return false }
             return transcript[words[index - 1].range.upperBound..<words[index].range.lowerBound].contains { ",.;:?!".contains($0) }
         }
-        /// Whether the person said a "not" before this word: "… but don't send it to Atlas", "…, not for Atlas".
-        func refused(before index: Int) -> Bool { words[..<index].contains { negators.contains($0.text) } }
+        /// Whether the person said a "not" anywhere before this word: "… but don't send it to Atlas", "…, not for
+        /// Atlas", "… without sending it to Atlas". No pause and no "and" after it makes the name safe again
+        /// ("don't, um, send it to Atlas", "don't go ahead and send it to Atlas").
+        func refused(before index: Int) -> Bool {
+            words[..<index].contains { negators.contains($0.text) || $0.text == "without" || $0.text == "except" }
+        }
 
         var caption = words.endIndex
         var question = words.endIndex
@@ -361,14 +365,11 @@ public enum CommandParser {
             while let joiner = text(index), joiner == "and" || joiner == "then" { index += 1 }
             guard text(index) == "send", ["it", "this", "that"].contains(text(index + 1) ?? ""),
                   let marker = text(index + 2), marker == "to" || marker == "for" else { continue }
+            // "Don't send it to Atlas" and "I don't want to send it to Atlas" name who must not get it.
+            guard !refused(before: index) else { return (start..<words.endIndex, nil) }
             // "… and ask if I should send it to Atlas" is a question for the lead, not an order.
             guard index > start || start <= min(caption, question) || opensPart(start) else { continue }
-            // "… and send it to Atlas" and "…, send it to Atlas" are orders whatever came before; "don't send it to
-            // Atlas" and "I don't want to send it to Atlas" name who must not get it.
-            let order = index > start || opensPart(start) || !refused(before: start)
-            guard order, let hit = BotNames.match(words[(index + 3)...], in: bots, loose: true) else {
-                return (start..<words.endIndex, nil)
-            }
+            guard let hit = BotNames.match(words[(index + 3)...], in: bots, loose: true) else { return (start..<words.endIndex, nil) }
             return (start..<(index + 3 + hit.count), hit.name)
         }
 

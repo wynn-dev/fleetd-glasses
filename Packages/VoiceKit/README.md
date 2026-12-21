@@ -133,10 +133,11 @@ The rules it keeps:
   never picks an option by loose words: "don't ship" is a message for the lead, not a guess.
 - A picture only goes to a bot the person named clearly: as "send it to Atlas", or as "to Atlas" / "for Atlas" right
   after the command or after what the picture is of ("… of the invoice and receipt to Atlas"). When who gets it is
-  unclear, no picture is taken and the words go to the current bot as a message: a name two bots share ("to Tern"
-  with Tern Money and Tern Travel), a name that is no bot, two names, a name inside a question, or a name after a
-  "not" ("… but don't send it to Atlas"). A bot named in the caption after "ask" ("… and ask if this is ready for
-  Engineering") is only a word of it, and "tell Atlas to take a picture …" always goes to Atlas.
+  unclear, no picture is taken and the words go to the current bot as a message: a name two bots share ("to Tern" with
+  Tern Money and Tern Travel), a name that is no bot, two names, a name inside a question, or a name anywhere after a
+  "not" ("… but don't send it to Atlas", and "… of the part that's not working and send it to Atlas" too). A bot named
+  in the caption after "ask" ("… and ask if this is ready for Engineering") is only a word of it, and "tell Atlas to
+  take a picture …" always goes to Atlas.
 
 ## VoiceSpeaker
 
