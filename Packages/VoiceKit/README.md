@@ -87,6 +87,9 @@ speaker.speak(reply.markdown)
 - Permissions are asked for on first use and a refusal arrives as `.failed(.microphoneDenied)` or
   `.failed(.speechRecognitionDenied)`, each with a sentence in `localizedDescription` to show or say. Call
   `VoicePermissions.request()` to ask at a better moment, such as right after pairing.
+- A microphone cut off mid-sentence (the glasses disconnect, the route changes) ends in `.failed(.interrupted)`, and
+  so does a recognizer that breaks before its final result. Neither gives a `final`: half a sentence ("Yes" of "Yes,
+  but run the tests first") is never an answer. Act only on `final`.
 - Without a microphone (a simulator, a UI test), pass `audio: AudioFileInput(url:)` to play a recording through the
   real transcriber, or your own `Transcriber` to script what is heard.
 
@@ -111,6 +114,7 @@ enum PendingAsk { case choice([String]), approval }
 | "Take a picture" · "look at this" | `.snapshot(caption: nil, to: nil)` |
 | "Take a picture and ask what's wrong with this wiring" | `.snapshot(caption: "What's wrong with this wiring", to: nil)` |
 | "Send a photo to Atlas" · "Tell Atlas to look at this" | `.snapshot(caption: nil, to: "Atlas")` |
+| "Take a picture of the whiteboard and send it to Atlas" | `.snapshot(caption: "The whiteboard", to: "Atlas")` |
 | "Repeat" · "say that again" · "what did it say?" | `.repeatLast` |
 | "Status" · "what's running?" | `.status` |
 | "Cancel" · "never mind" · "stop" | `.cancel` |
@@ -124,6 +128,10 @@ The rules it keeps:
 - Bot names match as a recognizer hears them: "fleet d" for Fleetd, "tern" for Tern Money when only one bot starts
   that way, "enginering" for Engineering. After a bare "to", only an exact name counts ("to be fair …").
 - An option's exact words or number outrank a fixed command, since an option may itself read "Cancel".
+- Words inside a "no" never pick it: with "Yes, ship" and "No, do not go ahead", "go ahead" is the yes. An option that
+  says not to do something needs a "not" from the person ("don't go ahead").
+- A picture only goes to a bot the person named clearly. "Send a photo to Tern" with both Tern Money and Tern Travel,
+  or to a name that is no bot, takes no picture: the words go to the current bot as a message.
 
 ## VoiceSpeaker
 

@@ -17,8 +17,9 @@ public struct AudioChunk: @unchecked Sendable {
 
 /// Where the listener hears from: the microphone in the app, a file or a script in tests and on a simulator.
 public protocol AudioInput: Sendable {
-    /// Starts capturing. The stream ends at `stop()`, or when the source runs out or fails.
-    func start() async throws -> AsyncStream<AudioChunk>
+    /// Starts capturing. The stream ends at `stop()` or when the source runs out, and throws when the source is cut
+    /// off or fails: what was heard until then is not a finished utterance.
+    func start() async throws -> AsyncThrowingStream<AudioChunk, any Error>
     func stop()
 }
 
@@ -27,14 +28,14 @@ public protocol AudioInput: Sendable {
 public final class MicrophoneInput: AudioInput, @unchecked Sendable {
     private let lock = NSLock()
     private var engine: AVAudioEngine?
-    private var continuation: AsyncStream<AudioChunk>.Continuation?
+    private var continuation: AsyncThrowingStream<AudioChunk, any Error>.Continuation?
     private var observer: (any NSObjectProtocol)?
 
     public init() {}
 
     deinit { stop() }
 
-    public func start() async throws -> AsyncStream<AudioChunk> {
+    public func start() async throws -> AsyncThrowingStream<AudioChunk, any Error> {
         guard await VoicePermissions.requestMicrophone() else { throw VoiceError.microphoneDenied }
         stop()
         let engine = AVAudioEngine()
@@ -42,7 +43,7 @@ public final class MicrophoneInput: AudioInput, @unchecked Sendable {
         let format = input.outputFormat(forBus: 0)
         // A session that can't record reports an input with no channels; tapping it would raise.
         guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceError.noMicrophone }
-        let (stream, continuation) = AsyncStream<AudioChunk>.makeStream()
+        let (stream, continuation) = AsyncThrowingStream<AudioChunk, any Error>.makeStream()
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
             continuation.yield(AudioChunk(buffer))
         }
@@ -53,11 +54,12 @@ public final class MicrophoneInput: AudioInput, @unchecked Sendable {
             input.removeTap(onBus: 0)
             throw VoiceError.failed(error.localizedDescription)
         }
-        // The route changed under us (the glasses connected or dropped): what was heard so far is the utterance.
-        // Off the engine's own thread, which mustn't be made to wait on itself.
+        // The route changed under us (the glasses connected or dropped): the person may have been cut off mid
+        // sentence, so this is a failure, never a finished utterance. Off the engine's own thread, which mustn't be
+        // made to wait on itself.
         let observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
             guard let self else { return }
-            DispatchQueue.global(qos: .userInitiated).async { self.stop() }
+            DispatchQueue.global(qos: .userInitiated).async { self.finish(throwing: VoiceError.interrupted) }
         }
         lock.withLock {
             self.engine = engine
@@ -68,6 +70,10 @@ public final class MicrophoneInput: AudioInput, @unchecked Sendable {
     }
 
     public func stop() {
+        finish(throwing: nil)
+    }
+
+    private func finish(throwing error: (any Error)?) {
         let (engine, continuation, observer) = lock.withLock {
             defer { (self.engine, self.continuation, self.observer) = (nil, nil, nil) }
             return (self.engine, self.continuation, self.observer)
@@ -75,7 +81,7 @@ public final class MicrophoneInput: AudioInput, @unchecked Sendable {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
-        continuation?.finish()
+        continuation?.finish(throwing: error)
     }
 }
 
@@ -90,7 +96,7 @@ public final class AudioFileInput: AudioInput, @unchecked Sendable {
         self.url = url
     }
 
-    public func start() async throws -> AsyncStream<AudioChunk> {
+    public func start() async throws -> AsyncThrowingStream<AudioChunk, any Error> {
         stop()
         let file: AVAudioFile
         do {
@@ -98,15 +104,20 @@ public final class AudioFileInput: AudioInput, @unchecked Sendable {
         } catch {
             throw VoiceError.failed(error.localizedDescription)
         }
-        let (stream, continuation) = AsyncStream<AudioChunk>.makeStream()
+        let (stream, continuation) = AsyncThrowingStream<AudioChunk, any Error>.makeStream()
         let task = Task {
             let format = file.processingFormat
-            while !Task.isCancelled, file.framePosition < file.length,
-                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096),
-                  (try? file.read(into: buffer)) != nil, buffer.frameLength > 0 {
-                continuation.yield(AudioChunk(buffer))
+            do {
+                while !Task.isCancelled, file.framePosition < file.length,
+                      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) {
+                    try file.read(into: buffer)
+                    guard buffer.frameLength > 0 else { break }
+                    continuation.yield(AudioChunk(buffer))
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: VoiceError.failed(error.localizedDescription))
             }
-            continuation.finish()
         }
         lock.withLock { self.task = task }
         return stream

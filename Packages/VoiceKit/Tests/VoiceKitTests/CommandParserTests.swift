@@ -77,6 +77,9 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Switch to enginering please", .switchBot("Engineering")),
         // Not a bot: the whole sentence is for the current one.
         Case("Tell me what's left", .send("Tell me what's left", to: nil)),
+        // "Me to" is not a mishearing of Meta.
+        Case("Ask me to approve it", .send("Ask me to approve it", to: nil)),
+        Case("Ask me before you merge", .send("Ask me before you merge", to: nil)),
         Case("Tell Olympus to ship", .send("Tell Olympus to ship", to: nil)),
         Case("Ask the reviewer to look again", .send("Ask the reviewer to look again", to: nil)),
         Case("Switch to the staging database", .send("Switch to the staging database", to: nil)),
@@ -93,6 +96,17 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         let twins = VoiceContext(bots: ["Marta", "Marts"])
         #expect(CommandParser.parse("Tell Marte to go", context: twins) == .send("Tell Marte to go", to: nil))
         #expect(CommandParser.parse("Tell Marta to go", context: twins) == .send("Go", to: "Marta"))
+    }
+
+    @Test func aPronounIsNeverANearMiss() {
+        let context = VoiceContext(bots: ["Theme", "Hero", "Is"])
+        #expect(CommandParser.parse("Tell them to ship", context: context) == .send("Tell them to ship", to: nil))
+        #expect(CommandParser.parse("Ask her to wait", context: context) == .send("Ask her to wait", to: nil))
+        #expect(CommandParser.parse("Tell Theme to ship", context: context) == .send("Ship", to: "Theme"))
+        // A near miss takes no more words than the name has.
+        let atlas = VoiceContext(bots: ["Atlas"])
+        #expect(CommandParser.parse("Ask at less cost", context: atlas) == .send("Ask at less cost", to: nil))
+        #expect(CommandParser.parse("Ask at las to ship", context: atlas) == .send("Ship", to: "Atlas"))
     }
 
     @Test func leadingWordsNeedOneBot() {
@@ -227,6 +241,33 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         #expect(CommandParser.parse(row.said, context: yesNo) == row.intent)
     }
 
+    @Test func wordsInsideANoNeverPickIt() {
+        let ship = VoiceContext(pendingAsk: .choice(["Yes, ship", "No, do not go ahead"]))
+        #expect(CommandParser.parse("Go ahead", context: ship) == .answer(.option(0)))
+        #expect(CommandParser.parse("Ahead", context: ship) == .send("Ahead", to: nil))
+        #expect(CommandParser.parse("Yes", context: ship) == .answer(.option(0)))
+        #expect(CommandParser.parse("Ship", context: ship) == .answer(.option(0)))
+        #expect(CommandParser.parse("No", context: ship) == .answer(.option(1)))
+        #expect(CommandParser.parse("Do not go ahead", context: ship) == .answer(.option(1)))
+        #expect(CommandParser.parse("Don't go ahead", context: ship) == .answer(.option(1)))
+
+        let allow = VoiceContext(pendingAsk: .choice(["Allow it", "Do not approve"]))
+        #expect(CommandParser.parse("Approve", context: allow) == .answer(.option(0)))
+        #expect(CommandParser.parse("Approve it", context: allow) == .answer(.option(0)))
+        #expect(CommandParser.parse("Don't approve", context: allow) == .answer(.option(1)))
+        #expect(CommandParser.parse("Do not approve", context: allow) == .answer(.option(1)))
+
+        // With no other option to mean, the words are a message: never the opposite answer.
+        let deploy = VoiceContext(pendingAsk: .choice(["Hold for now", "No deploy today"]))
+        #expect(CommandParser.parse("Deploy", context: deploy) == .send("Deploy", to: nil))
+        #expect(CommandParser.parse("Deploy today", context: deploy) == .send("Deploy today", to: nil))
+        #expect(CommandParser.parse("No deploy", context: deploy) == .answer(.option(1)))
+        let wait = VoiceContext(pendingAsk: .choice(["Okay, don't ship", "Ship"]))
+        #expect(CommandParser.parse("Okay", context: wait) == .send("Okay", to: nil))
+        #expect(CommandParser.parse("Ship", context: wait) == .answer(.option(1)))
+        #expect(CommandParser.parse("Don't ship", context: wait) == .answer(.option(0)))
+    }
+
     @Test func wordsSharedByTwoOptionsPickNeither() {
         let context = VoiceContext(pendingAsk: .choice(["Merge now", "Merge after review"]))
         #expect(CommandParser.parse("Merge", context: context) == .send("Merge", to: nil))
@@ -292,7 +333,27 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Tell Atlas to look at this", .snapshot(caption: nil, to: "Atlas")),
         Case("Ask Engineering what is this", .snapshot(caption: "What is this", to: "Engineering")),
         Case("Hey Atlas, look at this dashboard", .snapshot(caption: "Look at this dashboard", to: "Atlas")),
+        // The bot is named after what the picture shows.
+        Case("Take a picture of the whiteboard and send it to Atlas", .snapshot(caption: "The whiteboard", to: "Atlas")),
+        Case("Take a picture of the whiteboard for Atlas", .snapshot(caption: "The whiteboard", to: "Atlas")),
+        Case("Take a picture of this and send it to Atlas", .snapshot(caption: nil, to: "Atlas")),
+        Case("Take a picture and ask what's wrong, then send it to Engineering", .snapshot(caption: "What's wrong", to: "Engineering")),
+        Case("Take a picture of the board, send that to Tern and ask if it's right", .snapshot(caption: "The board. If it's right", to: "Tern Money")),
+        Case("Look at this and send it to Atlas", .snapshot(caption: nil, to: "Atlas")),
+        Case("Look at this wiring and send it to Atlas", .snapshot(caption: "Look at this wiring", to: "Atlas")),
+        Case("Tell Atlas to take a picture and send it to Engineering", .snapshot(caption: nil, to: "Engineering")),
+        // "To" and "for" that name no one are part of the caption.
+        Case("Take a picture of the door to the garage", .snapshot(caption: "The door to the garage", to: nil)),
+        Case("Take a picture for the record", .snapshot(caption: "For the record", to: nil)),
+        Case("Take a shot of this", .snapshot(caption: nil, to: nil)),
+        // Someone is to get the picture and they are no bot: no picture is taken, the words go as a message.
+        Case("Send a photo to the team", .send("Send a photo to the team", to: nil)),
+        Case("Take a picture and send it to Olympus", .send("Take a picture and send it to Olympus", to: nil)),
+        Case("Take a picture of the whiteboard and send it to Olympus", .send("Take a picture of the whiteboard and send it to Olympus", to: nil)),
+        Case("Look at this and send it to Olympus", .send("Look at this and send it to Olympus", to: nil)),
         // Not a snapshot.
+        Case("Take a shot at fixing the tests", .send("Take a shot at fixing the tests", to: nil)),
+        Case("Take a shot", .send("Take a shot", to: nil)),
         Case("Take a break", .send("Take a break", to: nil)),
         Case("Take the picture out of the README", .send("Take the picture out of the README", to: nil)),
         Case("Send a message to the team", .send("Send a message to the team", to: nil)),
@@ -301,6 +362,27 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
     ])
     func takeAPicture(_ row: Case) {
         #expect(CommandParser.parse(row.said, context: plain) == row.intent)
+    }
+}
+
+extension Snapshots {
+    @Test(arguments: [
+        "Send a photo to Tern",
+        "Take a picture for Tern",
+        "Take a picture and send it to Tern",
+        "Take a picture of the whiteboard and send it to Tern",
+        "Take a picture of the whiteboard for Tern",
+        "Look at this for Tern",
+    ])
+    func aNameTwoBotsShareSendsNoPicture(_ said: String) {
+        let terns = VoiceContext(bots: ["Atlas", "Tern Money", "Tern Travel", "Engineering"])
+        #expect(CommandParser.parse(said, context: terns) == .send(said, to: nil))
+    }
+
+    @Test func theFullNameOfOneOfThemDoes() {
+        let terns = VoiceContext(bots: ["Atlas", "Tern Money", "Tern Travel", "Engineering"])
+        #expect(CommandParser.parse("Send a photo to Tern Travel", context: terns) == .snapshot(caption: nil, to: "Tern Travel"))
+        #expect(CommandParser.parse("Take a picture of the bill for Tern Money", context: terns) == .snapshot(caption: "The bill", to: "Tern Money"))
     }
 }
 

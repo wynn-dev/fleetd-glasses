@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import VoiceKit
 
@@ -137,6 +138,19 @@ import Testing
         #expect(!audio.isCapturing)
     }
 
+    @Test func aMicrophoneCutOffMidSentenceIsAFailureNotAnAnswer() async {
+        // "Yes, but run the tests first", with the glasses dropping out after "Yes".
+        let listener = listener(ScriptedTranscriber(after: [1: "Yes"]))
+        var events = listener.start().makeAsyncIterator()
+        audio.play(0.5)
+        #expect(await events.next() == .partial("Yes"))
+        audio.cutOff()
+        #expect(await events.next() == .failed(.interrupted))
+        #expect(await events.next() == nil)
+        #expect(!listener.isListening)
+        #expect(!audio.isCapturing)
+    }
+
     @Test func startingAgainDropsTheUtteranceBefore() async {
         let listener = listener(ScriptedTranscriber(after: [1: "First"]))
         var first = listener.start().makeAsyncIterator()
@@ -160,6 +174,46 @@ import Testing
         listener.cancel()
         #expect(!listener.isListening)
         #expect(audio.starts == 0)
+    }
+}
+
+/// What the older recognizer's callbacks become, without the recognizer.
+@Suite struct RecognizerResults {
+    private func heard(_ callbacks: [(text: String?, isFinal: Bool, error: (any Error)?)]) async -> (texts: [String], failed: Bool) {
+        let (stream, continuation) = AsyncThrowingStream<String, any Error>.makeStream()
+        for callback in callbacks {
+            RecognizerTranscriber.pass(callback.text, isFinal: callback.isFinal, callback.error, to: continuation)
+        }
+        var texts: [String] = []
+        do {
+            for try await text in stream { texts.append(text) }
+            return (texts, false)
+        } catch {
+            return (texts, true)
+        }
+    }
+
+    @Test func aFinalResultFinishesTheTranscript() async {
+        let result = await heard([("Yes", false, nil), ("Yes, go.", true, nil)])
+        #expect(result.texts == ["Yes", "Yes, go."])
+        #expect(!result.failed)
+    }
+
+    @Test func anErrorAfterAPartialFailsInsteadOfFinishingIt() async {
+        let lost = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost)
+        let result = await heard([("Yes", false, nil), (nil, false, lost)])
+        #expect(result.failed)
+    }
+
+    @Test func anErrorWithNothingHeardFailsInsteadOfAnEmptyTranscript() async {
+        let result = await heard([(nil, false, NSError(domain: "kAFAssistantErrorDomain", code: 1101))])
+        #expect(result.failed)
+    }
+
+    @Test func noSpeechDetectedIsAnEmptyTranscript() async {
+        let result = await heard([(nil, false, NSError(domain: "kAFAssistantErrorDomain", code: 1110))])
+        #expect(result.texts.isEmpty)
+        #expect(!result.failed)
     }
 }
 

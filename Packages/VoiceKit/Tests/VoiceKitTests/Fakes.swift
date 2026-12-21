@@ -5,7 +5,7 @@ import Foundation
 /// A microphone the test plays sound into, by the second. Nothing here waits on a clock.
 final class ScriptedAudio: AudioInput, @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: AsyncStream<AudioChunk>.Continuation?
+    private var continuation: AsyncThrowingStream<AudioChunk, any Error>.Continuation?
     private var early: [AudioChunk] = []
     private var failure: VoiceError?
     private var startCount = 0
@@ -15,8 +15,8 @@ final class ScriptedAudio: AudioInput, @unchecked Sendable {
 
     func fail(with error: VoiceError) { lock.withLock { failure = error } }
 
-    func start() async throws -> AsyncStream<AudioChunk> {
-        let (stream, continuation) = AsyncStream<AudioChunk>.makeStream()
+    func start() async throws -> AsyncThrowingStream<AudioChunk, any Error> {
+        let (stream, continuation) = AsyncThrowingStream<AudioChunk, any Error>.makeStream()
         let waiting = try lock.withLock {
             if let failure { throw failure }
             startCount += 1
@@ -33,6 +33,14 @@ final class ScriptedAudio: AudioInput, @unchecked Sendable {
             defer { continuation = nil }
             return continuation
         }?.finish()
+    }
+
+    /// The microphone goes away mid-utterance, as when the glasses disconnect.
+    func cutOff() {
+        lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }?.finish(throwing: VoiceError.interrupted)
     }
 
     /// The person makes `seconds` of sound. Sound made before the listener is ready is heard once it is.

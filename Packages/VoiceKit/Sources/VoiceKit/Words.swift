@@ -46,6 +46,13 @@ enum Words {
         return initial.uppercased() + tail.dropFirst()
     }
 
+    /// Just these words of the transcript, as the person said them.
+    static func span(of source: String, _ words: ArraySlice<Word>) -> String? {
+        guard let first = words.first, let last = words.last else { return nil }
+        let text = source[first.range.lowerBound..<last.range.upperBound]
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
     private static func isApostrophe(_ character: Character) -> Bool { character == "'" || character == "\u{2019}" }
 
     private static func fold(_ slice: Substring) -> String {

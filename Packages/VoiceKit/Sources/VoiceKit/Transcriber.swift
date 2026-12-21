@@ -164,19 +164,10 @@ struct RecognizerTranscriber: Transcriber {
                 request.addsPunctuation = true
                 request.contextualStrings = hints
                 let recognition = recognizer.recognitionTask(with: request) { result, error in
-                    if let result {
-                        continuation.yield(result.bestTranscription.formattedString)
-                        if result.isFinal { continuation.finish() }
-                    } else if run.audioEnded || Self.isNoSpeech(error) {
-                        // Once the audio is over, an error only says there was nothing more to hear.
-                        continuation.finish()
-                    } else if let error {
-                        continuation.finish(throwing: error)
-                    }
+                    Self.pass(result?.bestTranscription.formattedString, isFinal: result?.isFinal ?? false, error, to: continuation)
                 }
                 run.set(recognition)
                 for await chunk in audio { request.append(chunk.buffer) }
-                run.endAudio()
                 request.endAudio()
             }
             continuation.onTermination = { reason in
@@ -186,22 +177,25 @@ struct RecognizerTranscriber: Transcriber {
         }
     }
 
-    /// The recognizer's own "no speech detected": an empty utterance, not a failure.
-    private static func isNoSpeech(_ error: (any Error)?) -> Bool {
-        guard let error = error as NSError? else { return false }
-        return error.domain == "kAFAssistantErrorDomain" && error.code == 1110
+    /// Passes one of the recognizer's callbacks on. The transcript is finished only by a final result, or by the
+    /// recognizer's own "no speech detected", which is an empty utterance. Any other error fails it, before or
+    /// after the audio ended: an error never turns the words heard so far into the finished transcript.
+    static func pass(_ text: String?, isFinal: Bool, _ error: (any Error)?, to continuation: AsyncThrowingStream<String, any Error>.Continuation) {
+        if let text {
+            continuation.yield(text)
+            if isFinal { continuation.finish() }
+        } else if let error {
+            let reason = error as NSError
+            let noSpeech = reason.domain == "kAFAssistantErrorDomain" && reason.code == 1110
+            continuation.finish(throwing: noSpeech ? nil : error)
+        }
     }
 
     /// What one recognition shares between the task feeding it and the system's callbacks.
     private final class Run: @unchecked Sendable {
         private let lock = NSLock()
         private var recognition: SFSpeechRecognitionTask?
-        private var ended = false
         private var cancelled = false
-
-        var audioEnded: Bool { lock.withLock { ended } }
-
-        func endAudio() { lock.withLock { ended = true } }
 
         func set(_ recognition: SFSpeechRecognitionTask) {
             let cancelNow = lock.withLock {

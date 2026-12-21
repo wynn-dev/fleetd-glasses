@@ -6,7 +6,8 @@ public enum ListenerEvent: Sendable, Equatable {
     case partial(String)
     /// The finished utterance: after `stop()`, or once the person fell silent. Empty when nothing was said.
     case final(String)
-    /// Listening couldn't start or broke off.
+    /// Listening couldn't start or broke off. What was heard until then is no finished utterance: never act on
+    /// the partials before it.
     case failed(VoiceError)
 }
 
@@ -35,6 +36,8 @@ public final class VoiceListener {
     private var current = 0
     private var capturing = false
     private var stopRequested = false
+    /// Why the audio broke off, when it did not end by itself or at `stop()`.
+    private var cutOff: VoiceError?
     private var silence = SilenceDetector(silenceTimeout: nil, noSpeechTimeout: .zero)
     private var hearing: Task<Void, Never>?
     private var pump: Task<Void, Never>?
@@ -58,6 +61,7 @@ public final class VoiceListener {
         events = continuation
         isListening = true
         stopRequested = false
+        cutOff = nil
         silence = SilenceDetector(silenceTimeout: options.silenceTimeout, noSpeechTimeout: options.noSpeechTimeout)
         // Whoever reads the stream walked away: stop hearing.
         continuation.onTermination = { [weak self] reason in
@@ -111,10 +115,15 @@ public final class VoiceListener {
             if stopRequested { audio.stop() }
             let (heard, feed) = AsyncStream<AudioChunk>.makeStream()
             pump = Task {
-                for await chunk in chunks {
-                    feed.yield(chunk)
-                    self.silence.heard(chunk.duration)
-                    if self.current == utterance, self.silence.isOver { break }
+                do {
+                    for try await chunk in chunks {
+                        feed.yield(chunk)
+                        self.silence.heard(chunk.duration)
+                        if self.current == utterance, self.silence.isOver { break }
+                    }
+                } catch {
+                    // The microphone was cut off: the words so far may be half a sentence ("Yes" of "Yes, but …").
+                    if self.current == utterance { self.cutOff = VoiceError(error) }
                 }
                 if self.current == utterance { self.audio.stop() }
                 feed.finish()
@@ -125,7 +134,7 @@ public final class VoiceListener {
                 silence.transcriptChanged()
                 continuation.yield(.partial(text))
             }
-            outcome = .final(latest)
+            outcome = cutOff.map { .failed($0) } ?? .final(latest)
         } catch {
             outcome = .failed(VoiceError(error))
         }

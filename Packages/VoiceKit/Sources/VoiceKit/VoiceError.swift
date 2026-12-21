@@ -10,6 +10,8 @@ public enum VoiceError: Error, Sendable, Equatable, LocalizedError {
     case noMicrophone
     /// This device can't transcribe the language on its own.
     case recognitionUnavailable
+    /// The microphone was cut off mid-utterance, such as the glasses disconnecting. What was heard is dropped.
+    case interrupted
     /// Anything else, in the system's words.
     case failed(String)
 
@@ -24,6 +26,7 @@ public enum VoiceError: Error, Sendable, Equatable, LocalizedError {
         case .speechRecognitionDenied: "Allow speech recognition in Settings to talk to your leads."
         case .noMicrophone: "No microphone is connected."
         case .recognitionUnavailable: "This device can't turn speech into text for your language yet."
+        case .interrupted: "The microphone cut out. Say that again."
         case .failed(let reason): reason
         }
     }
