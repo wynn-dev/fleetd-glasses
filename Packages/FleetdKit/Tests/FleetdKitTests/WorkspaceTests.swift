@@ -1,0 +1,220 @@
+import Foundation
+import Testing
+@testable import FleetdKit
+
+/// The hub's calls, answered by the test: each call is recorded with its input as sent.
+final class FakeHub: HubCalling, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [(tool: String, input: JSONValue)] = []
+    private var answers: [String: [Result<JSONValue, HubError>]] = [:]
+    private(set) var watching: [ProjectRef?] = []
+    private(set) var resyncs = 0
+
+    /// The next call of `tool` answers this (JSON text, or an error).
+    func answer(_ tool: String, _ json: String) {
+        let value = try! JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
+        lock.withLock { answers[tool, default: []].append(.success(value)) }
+    }
+
+    func answer(_ tool: String, data: Data) {
+        let value = try! JSONDecoder().decode(JSONValue.self, from: data)
+        lock.withLock { answers[tool, default: []].append(.success(value)) }
+    }
+
+    func fail(_ tool: String, _ error: HubError) {
+        lock.withLock { answers[tool, default: []].append(.failure(error)) }
+    }
+
+    func calls(_ tool: String) -> [JSONValue] {
+        lock.withLock { recorded.filter { $0.tool == tool }.map(\.input) }
+    }
+
+    func call(_ tool: String, _ input: JSONValue, timeout: Duration) async -> Result<JSONValue, HubError> {
+        lock.withLock {
+            recorded.append((tool, input))
+            guard var queue = answers[tool], !queue.isEmpty else {
+                return .failure(HubError(code: "unexpected", message: "The test didn't expect \(tool)."))
+            }
+            let next = queue.removeFirst()
+            answers[tool] = queue
+            return next
+        }
+    }
+
+    func watchChat(_ project: ProjectRef?) async { lock.withLock { watching.append(project) } }
+    func resync() async { lock.withLock { resyncs += 1 } }
+}
+
+private let inventory = ProjectRef(machineId: "devbox", projectId: "inventory")
+private let paired = PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme")
+
+/// A JSON object as text, for inputs compared field by field.
+private func json(_ text: String) -> JSONValue {
+    try! JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+}
+
+@MainActor
+private func ids() -> () -> String {
+    var n = 0
+    return { n += 1; return "id-\(n)" }
+}
+
+@MainActor @Suite struct WorkspaceTests {
+    let hub = FakeHub()
+    let workspace: Workspace
+
+    init() throws {
+        workspace = Workspace(paired: paired, hub: hub, newId: ids())
+        workspace.apply(.snapshot(try JSONDecoder().decode(FleetSnapshot.self, from: fixture("snapshot"))))
+    }
+
+    /// Opens inventory's chat on the fixture page.
+    func openInventory() async throws {
+        hub.answer("chat_history", data: try fixture("chat_history"))
+        await workspace.open(inventory)
+    }
+
+    @Test func listsTheBotsNewestFirstWithoutTheArchived() {
+        #expect(workspace.loaded)
+        #expect(workspace.bots.map(\.title) == ["Inventory", "Docs", "Payments"])
+        #expect(workspace.bots.map(\.activity) == [.needsYou, .working, .idle])
+        #expect(workspace.bots[0].statusLine == "Waiting on your approval to deploy")
+        #expect(workspace.bots[2].color == "a-newer-colour")
+    }
+
+    @Test func updatesABotsStateFromTheEventStream() {
+        let docs = ProjectRef(machineId: "devbox", projectId: "docs")
+        workspace.apply(.event(event(seq: 50, type: "chat.waiting", data: #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"lastSeq":9,"lastMessageAt":"2026-10-29T08:00:00Z","leadWorking":false,"needsYou":true}"#)))
+        #expect(workspace.bot(docs)?.activity == .needsYou)
+        // Its new message moved it to the top.
+        #expect(workspace.bots.first?.ref == docs)
+    }
+
+    @Test func opensAChatAndWatchesIt() async throws {
+        try await openInventory()
+        #expect(hub.watching == [inventory])
+        #expect(hub.calls("chat_history") == [json(#"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"limit":60}"#)])
+        let log = try #require(workspace.chats[inventory])
+        #expect(!log.loading)
+        #expect(log.messages.count == 7)
+    }
+
+    @Test func findsTheOpenAsksOldestFirst() async throws {
+        try await openInventory()
+        let asks = workspace.openAsks(inventory)
+        #expect(asks.map(\.id) == ["m2#1", "m5#0", "m6#0"])
+        #expect(asks[0].options == ["Lean", "Full", "Full, run 3 at a time"])
+        #expect(asks[1].options == ["Approve", "Deny"])
+        guard case .approval(let approval) = asks[2].kind else { Issue.record("no approval"); return }
+        #expect(approval.requestId == "Q7")
+    }
+
+    @Test func answersAQuestionAsAReplyToItsBubble() async throws {
+        try await openInventory()
+        let ask = try #require(workspace.openAsks(inventory).first)
+        hub.answer("chat_send", #"{"message":{"messageId":"m8","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":8,"author":"human","state":"final","text":"Lean","createdAt":"2026-10-28T12:10:00Z","clientRequestId":"id-1","replyTo":{"messageId":"m2","part":1},"person":{"personId":"p1","name":"Sam"}}}"#)
+        try await workspace.answer(ask, with: "Lean")
+        #expect(hub.calls("chat_send") == [json(#"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"text":"Lean","clientRequestId":"id-1","replyTo":{"messageId":"m2","part":1},"tz":"\#(TimeZone.current.identifier)"}"#)])
+        // Answered: the card closes, the others stay.
+        #expect(workspace.openAsks(inventory).map(\.id) == ["m5#0", "m6#0"])
+    }
+
+    @Test func aMessageNotReplyingClosesOnlyTheAsksItsWriterOwns() {
+        let ask = #"{"messageId":"a1","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":1,"author":"lead","state":"final","text":"?","createdAt":"2026-10-28T10:00:00Z","parts":[{"start":0,"end":1,"block":{"v":1,"kind":"ask","question":"Ship it?"}}],"for":{"personId":"p2","name":"Kim"}}"#
+        let open = #"{"messageId":"a2","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":2,"author":"lead","state":"final","text":"?","createdAt":"2026-10-28T10:00:00Z","parts":[{"start":0,"end":1,"block":{"v":1,"kind":"ask","question":"Lunch?","options":["Yes","No"]}}]}"#
+        let other = #"{"messageId":"h1","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":3,"author":"human","state":"final","text":"Something else","createdAt":"2026-10-28T10:01:00Z","person":{"personId":"p1","name":"Sam"}}"#
+        let messages = [ask, open, other].map { try! JSONDecoder().decode(ChatMessage.self, from: Data($0.utf8)) }
+        #expect(OpenAsks.find(in: messages).map(\.messageId) == ["a1"])
+    }
+
+    @Test func approvesAndDeniesWithTheRequestId() async throws {
+        try await openInventory()
+        let approval = try #require(workspace.openAsks(inventory).last)
+        hub.answer("approval_answer", #"{"request":{}}"#)
+        hub.answer("approval_answer", #"{"request":{}}"#)
+        try await workspace.answer(approval, with: "Approve")
+        try await workspace.answer(approval, with: "Deny")
+        #expect(hub.calls("approval_answer") == [json(#"{"requestId":"Q7","decision":"approve"}"#), json(#"{"requestId":"Q7","decision":"deny"}"#)])
+    }
+
+    @Test func passesOnTheHubsRefusalOfAnAnswer() async throws {
+        try await openInventory()
+        let approval = try #require(workspace.openAsks(inventory).last)
+        hub.fail("approval_answer", HubError(code: "already_answered", message: "Kim already approved it."))
+        await #expect(throws: HubError(code: "already_answered", message: "Kim already approved it.")) {
+            try await workspace.answer(approval, with: "Approve")
+        }
+    }
+
+    @Test func showsASentMessageAtOnceAndKeepsAFailureToRetry() async throws {
+        try await openInventory()
+        hub.fail("chat_send", HubError(code: "disconnected", message: "The connection to the workspace dropped."))
+        await workspace.send("Status?", to: inventory)
+        #expect(workspace.chats[inventory]?.outgoing == [OutgoingMessage(id: "id-1", text: "Status?", photo: nil, failure: "The connection to the workspace dropped.")])
+        hub.answer("chat_send", #"{"message":{"messageId":"m8","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":8,"author":"human","state":"final","text":"Status?","createdAt":"2026-10-28T12:10:00Z","clientRequestId":"id-1"},"leadWaiting":"The lead's machine is offline."}"#)
+        await workspace.retry("id-1", to: inventory)
+        let log = try #require(workspace.chats[inventory])
+        #expect(log.outgoing.isEmpty)
+        #expect(log.messages.last?.messageId == "m8")
+        #expect(log.leadWaiting == "The lead's machine is offline.")
+        // The same request id both times: the hub keeps one copy.
+        #expect(hub.calls("chat_send").map { $0["clientRequestId"] } == [.string("id-1"), .string("id-1")])
+    }
+
+    @Test func uploadsAPhotoInPiecesThenSendsIt() async throws {
+        try await openInventory()
+        let bytes = Data((0..<(attachmentPartBytes * 2 + 1000)).map { UInt8($0 % 251) })
+        hub.answer("attachment_part", #"{"uploadId":"u1","bytes":524288}"#)
+        hub.answer("attachment_part", #"{"uploadId":"u1","bytes":1048576}"#)
+        hub.answer("attachment_put", #"{"attachmentId":"att9","bytes":1049576,"sha256":"00"}"#)
+        hub.answer("chat_send", #"{"message":{"messageId":"m8","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":8,"author":"human","state":"final","text":"","createdAt":"2026-10-28T12:10:00Z","clientRequestId":"id-1","attachments":[{"attachmentId":"att9","name":"Photo.jpg","mime":"image/jpeg","bytes":1049576}]}}"#)
+        await workspace.send("", photo: Photo(jpeg: bytes), to: inventory)
+        let parts = hub.calls("attachment_part")
+        #expect(parts.count == 2)
+        #expect(parts[0]["uploadId"] == nil && parts[0]["offset"] == nil)
+        #expect(parts[1]["uploadId"] == .string("u1") && parts[1]["offset"] == .number(Double(attachmentPartBytes)))
+        let put = try #require(hub.calls("attachment_put").first)
+        #expect(put["uploadId"] == .string("u1"))
+        #expect(put["mime"] == .string("image/jpeg"))
+        // Every byte went, in order.
+        let sent = (parts + [put]).compactMap { $0["dataB64"]?.string.flatMap { Data(base64Encoded: $0) } }.reduce(Data(), +)
+        #expect(sent == bytes)
+        #expect(hub.calls("chat_send").first?["attachments"] == .array([.string("att9")]))
+        #expect(workspace.chats[inventory]?.outgoing.isEmpty == true)
+    }
+
+    @Test func appendsStreamedWordsCountingUTF16() async throws {
+        try await openInventory()
+        let streaming = #"{"messageId":"m9","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":9,"author":"lead","state":"streaming","text":"On it 🚀","createdAt":"2026-10-28T12:20:00Z"}"#
+        workspace.apply(.event(event(seq: 60, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m9","seq":9,"author":"lead","state":"streaming","message":\#(streaming)}"#)))
+        // "On it 🚀" is 8 UTF-16 units, though 7 characters.
+        workspace.apply(.chatDelta(ChatDelta(projectRef: inventory, messageId: "m9", offset: 8, append: " now.", seq: 9)))
+        // A frame already applied is skipped.
+        workspace.apply(.chatDelta(ChatDelta(projectRef: inventory, messageId: "m9", offset: 3, append: "it", seq: 9)))
+        #expect(workspace.chats[inventory]?.messages.last?.text == "On it 🚀 now.")
+    }
+
+    @Test func announcesEachLiveLeadReplyOnce() async throws {
+        try await openInventory()
+        var heard: [String] = []
+        workspace.onLeadMessage = { bot, message in heard.append("\(bot.title): \(message.text)") }
+        let reply = #"{"messageId":"m10","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":10,"author":"lead","state":"final","text":"lab-ok","createdAt":"2026-10-28T12:21:00Z"}"#
+        let data = #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m10","seq":10,"author":"lead","state":"final","message":\#(reply)}"#
+        workspace.apply(.event(event(seq: 61, type: "chat.message", data: data)))
+        workspace.apply(.event(event(seq: 62, type: "chat.message", data: data)))
+        #expect(heard == ["Inventory: lab-ok"])
+        #expect(workspace.chats[inventory]?.messages.last?.text == "lab-ok")
+    }
+
+    @Test func neverAnnouncesWhatWasReadFromHistory() async throws {
+        var heard = 0
+        workspace.onLeadMessage = { _, _ in heard += 1 }
+        try await openInventory()
+        #expect(heard == 0)
+    }
+
+    private func event(seq: Int, type: String, data: String) -> HubEvent {
+        let json = #"{"seq":\#(seq),"type":"\#(type)","at":"2026-10-28T12:00:00Z","data":\#(data)}"#
+        return try! JSONDecoder().decode(HubEvent.self, from: Data(json.utf8))
+    }
+}

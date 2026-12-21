@@ -1,0 +1,121 @@
+import Foundation
+
+/// Something a lead waits on the person for: a question with buttons, or an approval.
+public struct OpenAsk: Identifiable, Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        /// Answered by a chat reply to its bubble whose text is one of `options`.
+        case question(options: [String])
+        /// Answered with Approve or Deny (`approval_answer`).
+        case approval(CommandApproval)
+    }
+
+    public let project: ProjectRef
+    public let messageId: String
+    /// The bubble's index in the message's `parts` (0 for an approval).
+    public let part: Int
+    public let question: String
+    public let kind: Kind
+
+    public var id: String { "\(messageId)#\(part)" }
+
+    public var options: [String] {
+        switch kind {
+        case .question(let options): options
+        case .approval: ["Approve", "Deny"]
+        }
+    }
+}
+
+public enum OpenAsks {
+    /// The asks still waiting in a chat's messages (oldest first), as the phone app reads them (chatView.ts
+    /// openAskParts): a question card stays open until the person replies to its bubble, or writes anything not
+    /// replying to a bubble (only the person it is for, when it names one); a dismissed card is closed. An approval
+    /// stays open while its item's state is `open`.
+    public static func find(in messages: [ChatMessage]) -> [OpenAsk] {
+        var open: [String: (ask: [Int: OpenAsk], owner: String?, seq: Int)] = [:]
+        var approvals: [(seq: Int, ask: OpenAsk)] = []
+        for message in messages.sorted(by: { $0.seq < $1.seq }) where message.history == nil {
+            if case .approval(let approval)? = message.item, approval.isOpen {
+                approvals.append((message.seq, OpenAsk(project: message.projectRef, messageId: message.messageId, part: 0, question: approval.title, kind: .approval(approval))))
+            }
+            if message.author == "human" {
+                if let target = message.replyTo {
+                    open[target.messageId]?.ask.removeValue(forKey: target.part)
+                } else {
+                    for (id, entry) in open where entry.owner == nil || entry.owner == message.person?.personId {
+                        open.removeValue(forKey: id)
+                    }
+                }
+            } else if message.author == "lead", message.isFinal {
+                for (index, part) in (message.parts ?? []).enumerated() {
+                    guard case .ask(let question, let options)? = part.block, part.dismissed != true else { continue }
+                    var entry = open[message.messageId] ?? ([:], message.for?.personId, message.seq)
+                    entry.ask[index] = OpenAsk(project: message.projectRef, messageId: message.messageId, part: index, question: question, kind: .question(options: options))
+                    open[message.messageId] = entry
+                }
+            }
+        }
+        let questions = open.values.flatMap { entry in entry.ask.values.map { (entry.seq, $0) } }
+        return (questions + approvals.map { ($0.seq, $0.ask) })
+            .sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1.part < $1.1.part }
+            .map(\.1)
+    }
+}
+
+extension ChatMessage {
+    /// A text bubble's words: `text[start..<end]` in UTF-16 units, as the hub counts them.
+    public func words(of part: ChatPart) -> String {
+        let utf16 = text.utf16
+        let start = utf16.index(utf16.startIndex, offsetBy: max(0, min(part.start, utf16.count)))
+        let end = utf16.index(utf16.startIndex, offsetBy: max(part.start, min(part.end, utf16.count)))
+        return String(text[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A lead message that asks the person something to answer in their own words: a bubble marked `reply: ask`.
+    public var asksForReply: Bool {
+        author == "lead" && isFinal && parts?.contains { $0.reply == "ask" && $0.block == nil } == true
+    }
+
+    /// What it says, as bubbles: words, ask cards and pictures, in order. While it streams, or without parts, its text
+    /// is one bubble.
+    public var bubbles: [Bubble] {
+        var out: [Bubble] = []
+        if let parts, !parts.isEmpty, isFinal {
+            for (index, part) in parts.enumerated() {
+                switch part.block {
+                case nil:
+                    let words = words(of: part)
+                    if !words.isEmpty { out.append(.words(words, part: index)) }
+                case .ask(let question, let options)?:
+                    out.append(.ask(question: question, options: options, part: index, dismissed: part.dismissed == true))
+                case .image(let id)?:
+                    out.append(.image(attachmentId: id))
+                case .other(let kind)?:
+                    out.append(.unshown(kind: kind))
+                }
+            }
+        } else {
+            let words = isFinal ? text : Self.unmarked(text)
+            if !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.words(words.trimmingCharacters(in: .whitespacesAndNewlines), part: 0)) }
+        }
+        for attachment in attachments ?? [] {
+            out.append(attachment.isImage ? .image(attachmentId: attachment.attachmentId) : .file(attachment))
+        }
+        return out
+    }
+
+    /// Streamed words without the `[m12]` marks that open a paragraph, which the final message carries as `answers`.
+    static func unmarked(_ text: String) -> String {
+        text.replacing(/(^|\n)([ \t]*)(?:\[m[1-9][0-9]*\][ \t]*,?[ \t]*)+/) { "\($0.output.1)\($0.output.2)" }
+    }
+}
+
+/// One bubble of a message.
+public enum Bubble: Equatable, Sendable {
+    case words(String, part: Int)
+    case ask(question: String, options: [String], part: Int, dismissed: Bool)
+    case image(attachmentId: String)
+    case file(AttachmentRef)
+    /// A card this app doesn't draw (a chart, a diff): the desktop shows it.
+    case unshown(kind: String)
+}

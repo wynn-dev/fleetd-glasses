@@ -1,0 +1,91 @@
+# The Xcode project, generated: `xcodegen generate` writes FleetdGlasses.xcodeproj (not committed).
+name: FleetdGlasses
+options:
+  bundleIdPrefix: sh.fleetd
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Signing: automatic with the team given at build time (`xcodebuild DEVELOPMENT_TEAM=…`); simulator builds
+    # sign to run locally and need none.
+    CODE_SIGN_STYLE: Automatic
+    # Meta Wearables Device Access Toolkit: empty works in developer mode; release builds pass their own.
+    META_APP_ID: ""
+    CLIENT_TOKEN: ""
+
+packages:
+  FleetdKit:
+    path: Packages/FleetdKit
+
+targets:
+  FleetdGlasses:
+    type: application
+    platform: iOS
+    sources:
+      - App/Sources
+      - App/Resources
+    dependencies:
+      - package: FleetdKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: sh.fleetd.glasses
+        PRODUCT_NAME: FleetdGlasses
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_PREVIEWS: YES
+    entitlements:
+      path: App/FleetdGlasses.entitlements
+      properties:
+        # The glasses' camera streams over their own Wi-Fi hotspot.
+        com.apple.developer.networking.HotspotConfiguration: true
+        com.apple.developer.networking.wifi-info: true
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Glasses
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        # fleetd://pair?hub=…&code=… is the pairing link a workspace shows; fleetdglasses:// is the glasses
+        # toolkit's way back into the app after Meta AI approves it.
+        CFBundleURLTypes:
+          - CFBundleURLName: sh.fleetd.glasses
+            CFBundleURLSchemes: [fleetd, fleetdglasses]
+        # A workspace is often reached at a plain http:// address on a private network (Tailscale's 100.x).
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSCameraUsageDescription: Scan your workspace's pairing code.
+        NSMicrophoneUsageDescription: Speak to your bots' leads.
+        NSSpeechRecognitionUsageDescription: Turn what you say into messages for your bots' leads.
+        NSBluetoothAlwaysUsageDescription: Connect to your glasses.
+        NSLocalNetworkUsageDescription: Reach your glasses and your workspace on this network.
+        NSBonjourServices: [_bonjour._tcp]
+        UIBackgroundModes: [bluetooth-central, audio]
+        MWDAT:
+          AppLinkURLScheme: "fleetdglasses://"
+          MetaAppID: $(META_APP_ID)
+          ClientToken: $(CLIENT_TOKEN)
+          TeamID: $(DEVELOPMENT_TEAM)
+          Analytics:
+            OptOut: true
+
+schemes:
+  FleetdGlasses:
+    build:
+      targets:
+        FleetdGlasses: all
+    run:
+      config: Debug
+    archive:
+      config: Release

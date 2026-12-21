@@ -1,0 +1,17 @@
+{
+  "t": "snapshot",
+  "cursor": 41,
+  "attention": [],
+  "machines": [{ "machineId": "devbox", "name": "devbox" }],
+  "projects": [
+    { "machineId": "devbox", "projectId": "inventory", "title": "Inventory", "lastActivityAt": "2026-10-28T09:00:00Z", "workspaceRoot": "/srv/inventory", "threads": { "running": 1 }, "avatarColor": "teal" },
+    { "machineId": "devbox", "projectId": "docs", "title": "Docs", "lastActivityAt": "2026-10-28T11:30:00.250Z", "workspaceRoot": "/srv/docs", "threads": {} },
+    { "machineId": "devbox", "projectId": "old", "title": "Old site", "lastActivityAt": "2026-10-01T09:00:00Z", "archivedAt": "2026-10-02T09:00:00Z", "workspaceRoot": "/srv/old", "threads": {} },
+    { "machineId": "devbox", "projectId": "payments", "title": "Payments", "lastActivityAt": "2026-10-20T09:00:00Z", "workspaceRoot": "/srv/payments", "threads": {}, "avatarColor": "a-newer-colour" }
+  ],
+  "chats": [
+    { "projectRef": { "machineId": "devbox", "projectId": "inventory" }, "lastSeq": 6, "lastMessageAt": "2026-10-28T12:00:00Z", "leadWorking": false, "needsYou": true, "openItems": [{ "kind": "command_approval", "messageId": "m6" }], "status": { "at": "2026-10-28T12:00:00Z", "line": "Waiting on your approval to deploy" } },
+    { "projectRef": { "machineId": "devbox", "projectId": "docs" }, "lastSeq": 3, "leadWorking": true, "needsYou": false, "someNewerField": [1, 2] }
+  ],
+  "update": { "phase": "idle" }
+}
