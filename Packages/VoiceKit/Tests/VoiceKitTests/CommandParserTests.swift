@@ -1,0 +1,353 @@
+import Testing
+@testable import VoiceKit
+
+/// One row of a table: what was said, and what it should mean.
+struct Case: Sendable, CustomTestStringConvertible {
+    let said: String
+    let intent: VoiceIntent?
+    init(_ said: String, _ intent: VoiceIntent?) {
+        self.said = said
+        self.intent = intent
+    }
+    var testDescription: String { "\"\(said)\"" }
+}
+
+private let bots = ["Atlas", "Fleetd", "Tern Money", "Engineering", "Meta"]
+private let plain = VoiceContext(bots: bots)
+private let approval = VoiceContext(bots: bots, pendingAsk: .approval)
+private let options = ["Ship it now", "Wait for review", "Skip the flaky test"]
+private let choice = VoiceContext(bots: bots, pendingAsk: .choice(options))
+private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it", "No, hold off"]))
+
+@Suite struct Messages {
+    @Test(arguments: [
+        Case("", nil),
+        Case("   ", nil),
+        Case("?!", nil),
+        Case("Ship the release tonight.", .send("Ship the release tonight.", to: nil)),
+        Case("  how is the build going  ", .send("how is the build going", to: nil)),
+        Case("please", .send("please", to: nil)),
+        // Commands are whole utterances: the same words inside a sentence are a message.
+        Case("Cancel the deploy to staging", .send("Cancel the deploy to staging", to: nil)),
+        Case("What's the status of the migration?", .send("What's the status of the migration?", to: nil)),
+        Case("Repeat the last test run", .send("Repeat the last test run", to: nil)),
+        // With no ask waiting, an answer is only words for the lead.
+        Case("Approve", .send("Approve", to: nil)),
+        Case("Option two", .send("Option two", to: nil)),
+        Case("Yes go", .send("Yes go", to: nil)),
+        Case("No", .send("No", to: nil)),
+    ])
+    func toTheCurrentBot(_ row: Case) {
+        #expect(CommandParser.parse(row.said, context: plain) == row.intent)
+    }
+
+    @Test func worksWithNoContext() {
+        #expect(CommandParser.parse("Tell Atlas to ship it") == .send("Tell Atlas to ship it", to: nil))
+        #expect(CommandParser.parse("status") == .status)
+    }
+}
+
+@Suite struct Addressing {
+    @Test(arguments: [
+        Case("Tell Atlas to ship it.", .send("Ship it.", to: "Atlas")),
+        Case("tell atlas that the build is red", .send("The build is red", to: "Atlas")),
+        Case("Tell Engineering: run the tests again", .send("Run the tests again", to: "Engineering")),
+        Case("To Atlas: ship it", .send("Ship it", to: "Atlas")),
+        Case("to engineering, what's left?", .send("What's left?", to: "Engineering")),
+        Case("Ask Meta how the glasses build is going", .send("How the glasses build is going", to: "Meta")),
+        Case("Ask Atlas to rebase the branch", .send("Rebase the branch", to: "Atlas")),
+        Case("Hey Atlas, are you there?", .send("Are you there?", to: "Atlas")),
+        Case("Message Engineering the deploy is done", .send("The deploy is done", to: "Engineering")),
+        Case("Please tell Atlas to please ship it", .send("Ship it", to: "Atlas")),
+        // The person's own words survive as said.
+        Case("Tell Atlas you are doing GREAT, thanks!", .send("You are doing GREAT, thanks!", to: "Atlas")),
+        // Names of several words, and names a recognizer splits or mishears.
+        Case("Tell Tern Money to pay the invoice", .send("Pay the invoice", to: "Tern Money")),
+        Case("Tell Fleet D to restart", .send("Restart", to: "Fleetd")),
+        Case("tell fleet-d to restart", .send("Restart", to: "Fleetd")),
+        Case("Tell fleeted to restart", .send("Restart", to: "Fleetd")),
+        Case("Tell Enginering to slow down", .send("Slow down", to: "Engineering")),
+        Case("Tell Engineerin a test is flaky", .send("A test is flaky", to: "Engineering")),
+        Case("Tell turn money to pay the invoice", .send("Pay the invoice", to: "Tern Money")),
+        Case("Tell Tern to pay the invoice", .send("Pay the invoice", to: "Tern Money")),
+        Case("Ask Atlas", .switchBot("Atlas")),
+        Case("To Meta", .switchBot("Meta")),
+        Case("Switch to Engineering", .switchBot("Engineering")),
+        Case("talk to tern money", .switchBot("Tern Money")),
+        Case("Switch to enginering please", .switchBot("Engineering")),
+        // Not a bot: the whole sentence is for the current one.
+        Case("Tell me what's left", .send("Tell me what's left", to: nil)),
+        Case("Tell Olympus to ship", .send("Tell Olympus to ship", to: nil)),
+        Case("Ask the reviewer to look again", .send("Ask the reviewer to look again", to: nil)),
+        Case("Switch to the staging database", .send("Switch to the staging database", to: nil)),
+        // "To" opens plain sentences, so only an exact name counts after it.
+        Case("To be fair, the tests were slow", .send("To be fair, the tests were slow", to: nil)),
+        Case("To turn it off, use the flag", .send("To turn it off, use the flag", to: nil)),
+        Case("To metal we go", .send("To metal we go", to: nil)),
+    ])
+    func anotherBot(_ row: Case) {
+        #expect(CommandParser.parse(row.said, context: plain) == row.intent)
+    }
+
+    @Test func nearMissesNeedOneClearWinner() {
+        let twins = VoiceContext(bots: ["Marta", "Marts"])
+        #expect(CommandParser.parse("Tell Marte to go", context: twins) == .send("Tell Marte to go", to: nil))
+        #expect(CommandParser.parse("Tell Marta to go", context: twins) == .send("Go", to: "Marta"))
+    }
+
+    @Test func leadingWordsNeedOneBot() {
+        let terns = VoiceContext(bots: ["Tern Money", "Tern Travel"])
+        #expect(CommandParser.parse("Tell Tern to pay", context: terns) == .send("Tell Tern to pay", to: nil))
+        #expect(CommandParser.parse("Tell Tern Travel to book", context: terns) == .send("Book", to: "Tern Travel"))
+    }
+
+    @Test func theLongerNameWins() {
+        let context = VoiceContext(bots: ["Tern", "Tern Money"])
+        #expect(CommandParser.parse("Tell Tern Money to pay", context: context) == .send("Pay", to: "Tern Money"))
+        #expect(CommandParser.parse("Tell Tern to pay", context: context) == .send("Pay", to: "Tern"))
+    }
+}
+
+@Suite struct Approvals {
+    @Test(arguments: [
+        Case("Approve", .answer(.approve)),
+        Case("approved.", .answer(.approve)),
+        Case("Approve it", .answer(.approve)),
+        Case("Yes", .answer(.approve)),
+        Case("Yes, go.", .answer(.approve)),
+        Case("Yes go ahead", .answer(.approve)),
+        Case("yeah sure", .answer(.approve)),
+        Case("Okay", .answer(.approve)),
+        Case("OK, do it", .answer(.approve)),
+        Case("Go for it", .answer(.approve)),
+        Case("Yes please", .answer(.approve)),
+        Case("Sounds good", .answer(.approve)),
+        Case("That's fine", .answer(.approve)),
+        Case("Deny", .answer(.deny)),
+        Case("Denied.", .answer(.deny)),
+        Case("No", .answer(.deny)),
+        Case("No.", .answer(.deny)),
+        Case("Nope", .answer(.deny)),
+        Case("No way", .answer(.deny)),
+        Case("No, don't", .answer(.deny)),
+        Case("Don't do it", .answer(.deny)),
+        Case("Do not do that", .answer(.deny)),
+        Case("Reject it", .answer(.deny)),
+        Case("No thanks", .answer(.deny)),
+        Case("No, thank you", .answer(.deny)),
+        Case("no no no", .answer(.deny)),
+        // Anything more than a yes or a no is a message: an approval is never guessed.
+        Case("Yes but run the tests first", .send("Yes but run the tests first", to: nil)),
+        Case("No, wait for the review", .send("No, wait for the review", to: nil)),
+        Case("Yes no", .send("Yes no", to: nil)),
+        Case("Approve the other one instead", .send("Approve the other one instead", to: nil)),
+        Case("Option one", .send("Option one", to: nil)),
+        Case("I don't know yet", .send("I don't know yet", to: nil)),
+        // Other commands still work while an approval waits.
+        Case("Stop", .cancel),
+        Case("Cancel", .cancel),
+        Case("What did it say?", .repeatLast),
+        Case("Status", .status),
+        Case("Take a picture", .snapshot(caption: nil, to: nil)),
+        Case("Tell Atlas to hold on", .send("Hold on", to: "Atlas")),
+    ])
+    func approveOrDeny(_ row: Case) {
+        #expect(CommandParser.parse(row.said, context: approval) == row.intent)
+    }
+}
+
+@Suite struct Choices {
+    @Test(arguments: [
+        Case("Option two", .answer(.option(1))),
+        Case("option 2", .answer(.option(1))),
+        Case("Option one.", .answer(.option(0))),
+        Case("Number three", .answer(.option(2))),
+        Case("Option to", .answer(.option(1))),
+        Case("Option too", .answer(.option(1))),
+        Case("Option won", .answer(.option(0))),
+        Case("Two", .answer(.option(1))),
+        Case("2", .answer(.option(1))),
+        Case("The second one", .answer(.option(1))),
+        Case("Second", .answer(.option(1))),
+        Case("The first option", .answer(.option(0))),
+        Case("the 3rd one", .answer(.option(2))),
+        Case("The last one", .answer(.option(2))),
+        Case("Last", .answer(.option(2))),
+        Case("I'll go with the second one", .answer(.option(1))),
+        Case("Let's go with option three please", .answer(.option(2))),
+        Case("Pick two", .answer(.option(1))),
+        Case("I'd like number one", .answer(.option(0))),
+        Case("The answer is two", .answer(.option(1))),
+        // A number the ask doesn't have is reported, not sent to the lead.
+        Case("Option four", .noSuchOption(4)),
+        Case("Option for", .noSuchOption(4)),
+        Case("The fifth one", .noSuchOption(5)),
+        Case("Seven", .noSuchOption(7)),
+        // An option's own words.
+        Case("Ship it now", .answer(.option(0))),
+        Case("ship it now!", .answer(.option(0))),
+        Case("Ship it", .answer(.option(0))),
+        Case("Wait for review", .answer(.option(1))),
+        Case("Wait", .answer(.option(1))),
+        Case("Review", .answer(.option(1))),
+        Case("Skip the flaky test", .answer(.option(2))),
+        Case("Skip it", .answer(.option(2))),
+        Case("the flaky test one", .answer(.option(2))),
+        Case("I think we should skip the flaky test", .answer(.option(2))),
+        Case("Let's wait for the review", .answer(.option(1))),
+        Case("Skip the flakey tests", .answer(.option(2))),
+        // Not an answer: a message, another bot, or another command.
+        Case("It", .send("It", to: nil)),
+        Case("Two of the tests are still red", .send("Two of the tests are still red", to: nil)),
+        Case("What does the second one mean?", .send("What does the second one mean?", to: nil)),
+        Case("Ship it tomorrow after the standup", .send("Ship it tomorrow after the standup", to: nil)),
+        Case("Yes", .send("Yes", to: nil)),
+        Case("Tell Atlas to skip the flaky test", .send("Skip the flaky test", to: "Atlas")),
+        Case("Never mind", .cancel),
+        Case("Say that again", .repeatLast),
+        Case("What's running?", .status),
+        Case("Look at this", .snapshot(caption: nil, to: nil)),
+    ])
+    func pickAnOption(_ row: Case) {
+        #expect(CommandParser.parse(row.said, context: choice) == row.intent)
+    }
+
+    @Test(arguments: [
+        Case("Yes", .answer(.option(0))),
+        Case("Yeah, go ahead", .answer(.option(0))),
+        Case("Okay", .answer(.option(0))),
+        Case("Merge it", .answer(.option(0))),
+        Case("No", .answer(.option(1))),
+        Case("Nope", .answer(.option(1))),
+        Case("Hold off", .answer(.option(1))),
+        Case("Option two", .answer(.option(1))),
+        Case("Maybe", .send("Maybe", to: nil)),
+    ])
+    func yesOrNoQuestion(_ row: Case) {
+        #expect(CommandParser.parse(row.said, context: yesNo) == row.intent)
+    }
+
+    @Test func wordsSharedByTwoOptionsPickNeither() {
+        let context = VoiceContext(pendingAsk: .choice(["Merge now", "Merge after review"]))
+        #expect(CommandParser.parse("Merge", context: context) == .send("Merge", to: nil))
+        #expect(CommandParser.parse("Now", context: context) == .answer(.option(0)))
+        #expect(CommandParser.parse("After review", context: context) == .answer(.option(1)))
+        #expect(CommandParser.parse("Merge now", context: context) == .answer(.option(0)))
+    }
+
+    @Test func anOptionOutranksACommandOnlyWhenSaidExactly() {
+        let context = VoiceContext(pendingAsk: .choice(["Cancel", "Cancel the release and tell the team", "Status"]))
+        #expect(CommandParser.parse("Cancel", context: context) == .answer(.option(0)))
+        #expect(CommandParser.parse("Status", context: context) == .answer(.option(2)))
+        #expect(CommandParser.parse("Never mind", context: context) == .cancel)
+        #expect(CommandParser.parse("Cancel that", context: context) == .cancel)
+    }
+
+    @Test func everyOptionOfSixIsReachable() {
+        let six = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]
+        let context = VoiceContext(pendingAsk: .choice(six))
+        let numbers = ["one", "two", "three", "four", "five", "six"]
+        let ranks = ["first", "second", "third", "fourth", "fifth", "sixth"]
+        for index in six.indices {
+            #expect(CommandParser.parse("option \(numbers[index])", context: context) == .answer(.option(index)))
+            #expect(CommandParser.parse("option \(index + 1)", context: context) == .answer(.option(index)))
+            #expect(CommandParser.parse("the \(ranks[index]) one", context: context) == .answer(.option(index)))
+            #expect(CommandParser.parse(six[index].lowercased(), context: context) == .answer(.option(index)))
+        }
+        #expect(CommandParser.parse("the last one", context: context) == .answer(.option(5)))
+    }
+}
+
+@Suite struct Snapshots {
+    @Test(arguments: [
+        Case("Take a picture", .snapshot(caption: nil, to: nil)),
+        Case("Take a picture.", .snapshot(caption: nil, to: nil)),
+        Case("take a photo please", .snapshot(caption: nil, to: nil)),
+        Case("Snap a pic", .snapshot(caption: nil, to: nil)),
+        Case("Take another picture", .snapshot(caption: nil, to: nil)),
+        Case("Can you take a picture?", .snapshot(caption: nil, to: nil)),
+        Case("Snapshot", .snapshot(caption: nil, to: nil)),
+        Case("Look at this", .snapshot(caption: nil, to: nil)),
+        Case("Look at that!", .snapshot(caption: nil, to: nil)),
+        Case("Take a picture of this", .snapshot(caption: nil, to: nil)),
+        Case("Take a picture and ask what's wrong with this wiring", .snapshot(caption: "What's wrong with this wiring", to: nil)),
+        Case("Take a picture and ask them to fix the layout", .snapshot(caption: "Fix the layout", to: nil)),
+        Case("Take a photo saying this is the broken screen", .snapshot(caption: "This is the broken screen", to: nil)),
+        Case("Take a picture with the caption standup notes", .snapshot(caption: "Standup notes", to: nil)),
+        Case("Take a picture of the whiteboard", .snapshot(caption: "The whiteboard", to: nil)),
+        Case("Take a picture of this and ask if the diagram is right", .snapshot(caption: "If the diagram is right", to: nil)),
+        Case("Take a picture, is this the right cable?", .snapshot(caption: "Is this the right cable?", to: nil)),
+        // Words said with "look at this" read well beside the picture, so they stay whole.
+        Case("Look at this error on the screen", .snapshot(caption: "Look at this error on the screen", to: nil)),
+        Case("Look at this and tell me what's wrong", .snapshot(caption: "Look at this and tell me what's wrong", to: nil)),
+        Case("What am I looking at?", .snapshot(caption: "What am I looking at?", to: nil)),
+        Case("What's this?", .snapshot(caption: "What's this?", to: nil)),
+        Case("What do you see", .snapshot(caption: "What do you see", to: nil)),
+        // For another bot.
+        Case("Take a picture for Atlas", .snapshot(caption: nil, to: "Atlas")),
+        Case("Send a picture to Engineering", .snapshot(caption: nil, to: "Engineering")),
+        Case("Take a picture and send it to Tern Money", .snapshot(caption: nil, to: "Tern Money")),
+        Case("Send a photo to Atlas and ask what this part is", .snapshot(caption: "What this part is", to: "Atlas")),
+        Case("Tell Atlas to take a picture", .snapshot(caption: nil, to: "Atlas")),
+        Case("Tell Atlas to look at this", .snapshot(caption: nil, to: "Atlas")),
+        Case("Ask Engineering what is this", .snapshot(caption: "What is this", to: "Engineering")),
+        Case("Hey Atlas, look at this dashboard", .snapshot(caption: "Look at this dashboard", to: "Atlas")),
+        // Not a snapshot.
+        Case("Take a break", .send("Take a break", to: nil)),
+        Case("Take the picture out of the README", .send("Take the picture out of the README", to: nil)),
+        Case("Send a message to the team", .send("Send a message to the team", to: nil)),
+        Case("What is this test doing?", .send("What is this test doing?", to: nil)),
+        Case("Did you look at this yet?", .send("Did you look at this yet?", to: nil)),
+    ])
+    func takeAPicture(_ row: Case) {
+        #expect(CommandParser.parse(row.said, context: plain) == row.intent)
+    }
+}
+
+@Suite struct FixedCommands {
+    @Test(arguments: [
+        Case("Repeat", .repeatLast),
+        Case("Repeat that.", .repeatLast),
+        Case("Say that again", .repeatLast),
+        Case("What did it say?", .repeatLast),
+        Case("What did they say", .repeatLast),
+        Case("What did you say?", .repeatLast),
+        Case("What was that?", .repeatLast),
+        Case("One more time please", .repeatLast),
+        Case("Status", .status),
+        Case("Status report", .status),
+        Case("What's running?", .status),
+        Case("What\u{2019}s running", .status),
+        Case("Whats running", .status),
+        Case("What is running?", .status),
+        Case("What's the status?", .status),
+        Case("What's going on?", .status),
+        Case("Is anything running?", .status),
+        Case("Cancel", .cancel),
+        Case("Cancel that", .cancel),
+        Case("Never mind", .cancel),
+        Case("Nevermind.", .cancel),
+        Case("Forget it", .cancel),
+        Case("Stop", .cancel),
+        Case("STOP!", .cancel),
+        Case("Um, stop please", .cancel),
+        Case("Be quiet", .cancel),
+    ])
+    func wholeUtterances(_ row: Case) {
+        #expect(CommandParser.parse(row.said, context: plain) == row.intent)
+    }
+}
+
+@Suite struct WordSplitting {
+    @Test func wordsLoseCaseAccentsAndApostrophes() {
+        #expect(Words.texts("What's up, Café-Bot?") == ["whats", "up", "cafe", "bot"])
+        #expect(Words.texts("  ...  ") == [])
+        #expect(Words.key("Fleet D") == "fleetd")
+    }
+
+    @Test(arguments: [("", "", 0), ("a", "", 1), ("kitten", "sitting", 3), ("fleetd", "fleeted", 1), ("tern", "turn", 1)])
+    func editDistance(_ a: String, _ b: String, _ distance: Int) {
+        #expect(Words.editDistance(a, b) == distance)
+        #expect(Words.editDistance(b, a) == distance)
+    }
+}
