@@ -248,24 +248,44 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         #expect(CommandParser.parse("Yes", context: ship) == .answer(.option(0)))
         #expect(CommandParser.parse("Ship", context: ship) == .answer(.option(0)))
         #expect(CommandParser.parse("No", context: ship) == .answer(.option(1)))
-        #expect(CommandParser.parse("Do not go ahead", context: ship) == .answer(.option(1)))
-        #expect(CommandParser.parse("Don't go ahead", context: ship) == .answer(.option(1)))
+        #expect(CommandParser.parse("No, do not go ahead", context: ship) == .answer(.option(1)))
+        #expect(CommandParser.parse("Option two", context: ship) == .answer(.option(1)))
 
         let allow = VoiceContext(pendingAsk: .choice(["Allow it", "Do not approve"]))
         #expect(CommandParser.parse("Approve", context: allow) == .answer(.option(0)))
         #expect(CommandParser.parse("Approve it", context: allow) == .answer(.option(0)))
-        #expect(CommandParser.parse("Don't approve", context: allow) == .answer(.option(1)))
         #expect(CommandParser.parse("Do not approve", context: allow) == .answer(.option(1)))
 
         // With no other option to mean, the words are a message: never the opposite answer.
         let deploy = VoiceContext(pendingAsk: .choice(["Hold for now", "No deploy today"]))
         #expect(CommandParser.parse("Deploy", context: deploy) == .send("Deploy", to: nil))
         #expect(CommandParser.parse("Deploy today", context: deploy) == .send("Deploy today", to: nil))
-        #expect(CommandParser.parse("No deploy", context: deploy) == .answer(.option(1)))
+        #expect(CommandParser.parse("No deploy today", context: deploy) == .answer(.option(1)))
         let wait = VoiceContext(pendingAsk: .choice(["Okay, don't ship", "Ship"]))
         #expect(CommandParser.parse("Okay", context: wait) == .send("Okay", to: nil))
         #expect(CommandParser.parse("Ship", context: wait) == .answer(.option(1)))
-        #expect(CommandParser.parse("Don't ship", context: wait) == .answer(.option(0)))
+    }
+
+    @Test func aNotFromThePersonNeverPicksByLooseWords() {
+        // Which words a "not" turns around is beyond matching words, so the lead gets them as a message.
+        let tests = VoiceContext(pendingAsk: .choice(["Yes, ship without tests", "No, wait for tests"]))
+        #expect(CommandParser.parse("Don\u{2019}t ship", context: tests) == .send("Don\u{2019}t ship", to: nil))
+        #expect(CommandParser.parse("Don't wait", context: tests) == .send("Don't wait", to: nil))
+        #expect(CommandParser.parse("Do not ship without tests", context: tests) == .send("Do not ship without tests", to: nil))
+        #expect(CommandParser.parse("Without tests", context: tests) == .answer(.option(0)))
+        #expect(CommandParser.parse("Wait", context: tests) == .answer(.option(1)))
+        #expect(CommandParser.parse("No", context: tests) == .answer(.option(1)))
+        #expect(CommandParser.parse("Yes", context: tests) == .answer(.option(0)))
+
+        let hold = VoiceContext(pendingAsk: .choice(["Ship, don't wait", "Hold"]))
+        #expect(CommandParser.parse("Don't ship", context: hold) == .send("Don't ship", to: nil))
+        #expect(CommandParser.parse("Don't wait", context: hold) == .send("Don't wait", to: nil))
+        #expect(CommandParser.parse("Never ship", context: hold) == .send("Never ship", to: nil))
+        #expect(CommandParser.parse("Ship, don't wait", context: hold) == .answer(.option(0)))
+        #expect(CommandParser.parse("Hold", context: hold) == .answer(.option(1)))
+
+        let ship = VoiceContext(pendingAsk: .choice(["Yes, ship", "No, do not go ahead"]))
+        #expect(CommandParser.parse("Don't go ahead", context: ship) == .send("Don't go ahead", to: nil))
     }
 
     @Test func wordsSharedByTwoOptionsPickNeither() {
@@ -341,7 +361,19 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Take a picture of the board, send that to Tern and ask if it's right", .snapshot(caption: "The board. If it's right", to: "Tern Money")),
         Case("Look at this and send it to Atlas", .snapshot(caption: nil, to: "Atlas")),
         Case("Look at this wiring and send it to Atlas", .snapshot(caption: "Look at this wiring", to: "Atlas")),
-        Case("Tell Atlas to take a picture and send it to Engineering", .snapshot(caption: nil, to: "Engineering")),
+        Case("Send a photo of the bill to Tern Money and ask what it costs", .snapshot(caption: "The bill. What it costs", to: "Tern Money")),
+        Case("Send a picture of the rack to Engineering", .snapshot(caption: "The rack", to: "Engineering")),
+        // A bot named inside the caption is only a word of it: the current bot gets the picture.
+        Case("Take a picture and ask if this is ready for Engineering", .snapshot(caption: "If this is ready for Engineering", to: nil)),
+        Case("Take a picture of the chart and ask what it means for Engineering", .snapshot(caption: "The chart and ask what it means for Engineering", to: nil)),
+        Case("Take a picture of this cable, is it right for Atlas?", .snapshot(caption: "This cable, is it right for Atlas?", to: nil)),
+        Case("Take a picture and ask if I should send it to Engineering", .snapshot(caption: "If I should send it to Engineering", to: nil)),
+        Case("Look at this error and check if it applies to Engineering", .snapshot(caption: "Look at this error and check if it applies to Engineering", to: nil)),
+        // A lead already addressed gets the picture, whoever else is named after.
+        Case("Tell Atlas to take a picture and ask if this is ready for Engineering", .snapshot(caption: "If this is ready for Engineering", to: "Atlas")),
+        Case("Tell Atlas to look at this error and check if it applies to Engineering", .snapshot(caption: "Look at this error and check if it applies to Engineering", to: "Atlas")),
+        Case("Tell Atlas to take a picture and send it to Engineering", .snapshot(caption: "Send it to Engineering", to: "Atlas")),
+        Case("Tell Atlas to take a picture of the bill for Tern Money", .snapshot(caption: "The bill for Tern Money", to: "Atlas")),
         // "To" and "for" that name no one are part of the caption.
         Case("Take a picture of the door to the garage", .snapshot(caption: "The door to the garage", to: nil)),
         Case("Take a picture for the record", .snapshot(caption: "For the record", to: nil)),
@@ -351,6 +383,8 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Take a picture and send it to Olympus", .send("Take a picture and send it to Olympus", to: nil)),
         Case("Take a picture of the whiteboard and send it to Olympus", .send("Take a picture of the whiteboard and send it to Olympus", to: nil)),
         Case("Look at this and send it to Olympus", .send("Look at this and send it to Olympus", to: nil)),
+        Case("Send a photo of the bill to Olympus", .send("Send a photo of the bill to Olympus", to: nil)),
+        Case("Send a photo of the bill to Olympus and ask what it costs", .send("Send a photo of the bill to Olympus and ask what it costs", to: nil)),
         // Not a snapshot.
         Case("Take a shot at fixing the tests", .send("Take a shot at fixing the tests", to: nil)),
         Case("Take a shot", .send("Take a shot", to: nil)),
@@ -372,6 +406,8 @@ extension Snapshots {
         "Take a picture and send it to Tern",
         "Take a picture of the whiteboard and send it to Tern",
         "Take a picture of the whiteboard for Tern",
+        "Send a photo of the bill to Tern and ask what it costs",
+        "Take a picture of the bill to Tern and ask what it costs",
         "Look at this for Tern",
     ])
     func aNameTwoBotsShareSendsNoPicture(_ said: String) {

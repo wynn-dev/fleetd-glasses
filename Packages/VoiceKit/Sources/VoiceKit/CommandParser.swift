@@ -180,22 +180,21 @@ public enum CommandParser {
         guard said.count <= 12 else { return nil }
         let spoken = said.filter { !optionLeadIns.contains($0) }
         guard !spoken.isEmpty else { return nil }
-        let refuses = said.contains(where: negators.contains)
+        // A "not" turns words around, and which ones is beyond matching words: "don't ship" is neither "Yes, ship
+        // without tests" nor "Ship, don't wait". So with a "not" from the person nothing is picked here, and an
+        // option that says not to do something is never picked here: only its exact words, its number or a plain
+        // "no" choose it.
+        guard !said.contains(where: negators.contains) else { return nil }
         let matches = options.indices.filter { index in
-            // "Go ahead" must never pick "No, do not go ahead": an option that says not to needs a "not" of the
-            // person's own, in any of its forms ("don't go ahead").
-            let negated = negates(options[index])
-            if negated, !refuses { return false }
+            if negates(options[index]) { return false }
             let words = Words.texts(options[index]).map(singular)
-            return spoken.allSatisfy { word in
-                (negated && negators.contains(word)) || words.contains { Words.soundsLike(singular(word), $0, minimumLength: 5) }
-            }
+            return spoken.allSatisfy { word in words.contains { Words.soundsLike(singular(word), $0, minimumLength: 5) } }
         }
         return matches.count == 1 ? matches[0] : nil
     }
 
     private static let negators: Set<String> = [
-        "not", "dont", "never", "without", "wont", "cant", "doesnt", "shouldnt", "isnt", "no", "nope",
+        "not", "dont", "never", "wont", "cant", "doesnt", "shouldnt", "isnt", "no", "nope",
     ]
 
     /// Whether the option says not to do something: "Do not approve", "No deploy today". A "no" standing by itself
@@ -274,7 +273,8 @@ public enum CommandParser {
         // "Look at this failing test" keeps its words: they read well beside the picture.
         if let look = lookPhrases.first(where: { said.starts(with: $0) }) {
             let extra = rest.dropFirst(look.count)
-            guard let place = destination(in: extra, sent: false, bots: bots) else {
+            // A lead already addressed ("tell Atlas to look at this …") gets it, whoever else is named after.
+            guard bot == nil, let place = destination(transcript, in: extra, subject: false, sent: false, bots: bots) else {
                 return .snapshot(caption: extra.isEmpty ? nil : Words.rest(of: transcript, from: rest), to: bot)
             }
             guard let name = place.bot else { return nil }
@@ -294,15 +294,18 @@ public enum CommandParser {
         if said[taken] == "shot", next() != "of" { return nil }
 
         // "… of this" is the picture itself; "… of the whiteboard" says what it shows, and is kept as the caption.
+        var subject = false
         if next() == "of" {
             let pointsAtIt = ["this", "that", "it"].contains(next(1) ?? "")
             let ends = next(2).map { ["and", "then", "to", "for"].contains($0) } ?? true
-            tail = tail.dropFirst(pointsAtIt && ends ? 2 : 1)
+            subject = !(pointsAtIt && ends)
+            tail = tail.dropFirst(subject ? 1 : 2)
         }
-        // "… and send it to Atlas", "… for Atlas", wherever the person says it.
+        // "… to Atlas", "… and send it to Atlas". A lead already addressed ("tell Atlas to take a picture …") gets
+        // it, whoever else is named after.
         var target = bot
         var shown: ArraySlice<Word> = []
-        if let place = destination(in: tail, sent: verb == "send", bots: bots) {
+        if bot == nil, let place = destination(transcript, in: tail, subject: subject, sent: verb == "send", bots: bots) {
             guard let name = place.bot else { return nil }
             target = name
             shown = tail[..<place.range.lowerBound]
@@ -311,29 +314,52 @@ public enum CommandParser {
         return .snapshot(caption: caption(transcript, captioned(shown), tail), to: target)
     }
 
-    /// Where in `words` the person says who gets the picture: "… and send it to Atlas", or "to Atlas" / "for Atlas"
-    /// right after the command or as the last words. `bot` is `nil` when they named someone and no one bot answers
-    /// to it ("to Tern" with Tern Money and Tern Travel). `sent` when the command itself was "send a …".
-    private static func destination(in words: ArraySlice<Word>, sent: Bool, bots: [String]) -> (range: Range<Int>, bot: String?)? {
+    /// Words that open a new part of the command, after what the picture is of.
+    private static let clauseOpeners: Set<String> = [
+        "and", "then", "ask", "tell", "say", "saying", "caption", "captioned", "with", "send",
+    ]
+
+    /// Where in `words`, the words after the command, the person says who gets the picture. Only in two places, so a
+    /// bot named inside the caption ("… and ask if this is ready for Engineering") is never taken for it:
+    /// - "to Atlas" or "for Atlas" right after the command, or after what the picture is of when `subject`
+    ///   ("… of the bill to Atlas and ask what it costs");
+    /// - "send it to Atlas" as a part of its own: first, after "and" or "then", or after a comma.
+    ///
+    /// `bot` is `nil` when they named someone there and no one bot answers to it: "to Tern" with Tern Money and Tern
+    /// Travel, or anyone at all after "send". `sent` when the command itself was "send a …".
+    private static func destination(
+        _ transcript: String, in words: ArraySlice<Word>, subject: Bool, sent: Bool, bots: [String]
+    ) -> (range: Range<Int>, bot: String?)? {
+        func text(_ index: Int) -> String? { index < words.endIndex ? words[index].text : nil }
+        /// Whether the person paused before this word: a comma or a full stop sits in front of it.
+        func opensPart(_ index: Int) -> Bool {
+            guard index > words.startIndex else { return false }
+            return transcript[words[index - 1].range.upperBound..<words[index].range.lowerBound].contains { ",.;:?!".contains($0) }
+        }
+
+        var index = words.startIndex
+        while let word = text(index) {
+            if index > words.startIndex, !subject || clauseOpeners.contains(word) || opensPart(index) { break }
+            if word == "to" || word == "for" {
+                let name = words[(index + 1)...]
+                if let hit = BotNames.match(name, in: bots, loose: true) { return (index..<(index + 1 + hit.count), hit.name) }
+                // "Send a photo of the bill to Olympus" names someone; "take a picture of the door to the garage"
+                // does not.
+                if (sent && word == "to") || BotNames.resembles(name.first, in: bots) { return (index..<words.endIndex, nil) }
+            }
+            index += 1
+        }
+        let subjectEnd = index
+
         for start in words.indices {
             var index = start
-            func word(_ offset: Int = 0) -> String? { index + offset < words.endIndex ? words[index + offset].text : nil }
-            while let joiner = word(), joiner == "and" || joiner == "then" { index += 1 }
-            var explicit = false
-            if word() == "send", ["it", "this", "that"].contains(word(1) ?? "") {
-                explicit = true
-                index += 2
-            }
-            guard let marker = word(), marker == "to" || marker == "for" else { continue }
-            let name = words[(index + 1)...]
-            let first = start == words.startIndex
-            if let hit = BotNames.match(name, in: bots, loose: true) {
-                // Deep inside a caption, "for Atlas" is only words ("… what this means for Atlas next week").
-                guard first || explicit || hit.count == name.count else { continue }
-                return (start..<(index + 1 + hit.count), hit.name)
-            }
-            if explicit || (first && sent && marker == "to") { return (start..<words.endIndex, nil) }
-            if first || name.count == 1, BotNames.resembles(name.first, in: bots) { return (start..<words.endIndex, nil) }
+            while let joiner = text(index), joiner == "and" || joiner == "then" { index += 1 }
+            guard text(index) == "send", ["it", "this", "that"].contains(text(index + 1) ?? ""),
+                  let marker = text(index + 2), marker == "to" || marker == "for" else { continue }
+            // "… and ask if I should send it to Atlas" is a question for the lead, not an order.
+            guard index > start || start == words.startIndex || start == subjectEnd || opensPart(start) else { continue }
+            guard let hit = BotNames.match(words[(index + 3)...], in: bots, loose: true) else { return (start..<words.endIndex, nil) }
+            return (start..<(index + 3 + hit.count), hit.name)
         }
         return nil
     }

@@ -129,9 +129,12 @@ The rules it keeps:
   that way, "enginering" for Engineering. After a bare "to", only an exact name counts ("to be fair …").
 - An option's exact words or number outrank a fixed command, since an option may itself read "Cancel".
 - Words inside a "no" never pick it: with "Yes, ship" and "No, do not go ahead", "go ahead" is the yes. An option that
-  says not to do something needs a "not" from the person ("don't go ahead").
-- A picture only goes to a bot the person named clearly. "Send a photo to Tern" with both Tern Money and Tern Travel,
-  or to a name that is no bot, takes no picture: the words go to the current bot as a message.
+  says not to do something is picked only by its exact words, its number or a plain "no". And a "not" from the person
+  never picks an option by loose words: "don't ship" is a message for the lead, not a guess.
+- A picture only goes to a bot the person named clearly, right after the command ("… of the bill to Atlas") or as
+  "send it to Atlas". "Send a photo to Tern" with both Tern Money and Tern Travel, or to a name that is no bot, takes
+  no picture: the words go to the current bot as a message. A bot named inside the caption ("… and ask if this is
+  ready for Engineering") is only a word of it, and "tell Atlas to take a picture …" always goes to Atlas.
 
 ## VoiceSpeaker
 
