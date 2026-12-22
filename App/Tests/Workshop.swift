@@ -109,8 +109,8 @@ import Testing
     }
 }
 
-/// Waits until something is so, a few seconds at most.
+/// Waits until something is so, 15 seconds at most: a glasses screen that only updates itself waits 8 for its turn.
 @MainActor func eventually(_ what: Comment, _ isSo: () -> Bool) async throws {
-    for _ in 0..<500 where !isSo() { try await Task.sleep(for: .milliseconds(10)) }
+    for _ in 0..<1500 where !isSo() { try await Task.sleep(for: .milliseconds(10)) }
     try #require(isSo(), what)
 }
