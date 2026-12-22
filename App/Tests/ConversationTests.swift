@@ -120,7 +120,7 @@ import VoiceKit
         #expect(voice.hushes == hushes + 1 && !voice.isSpeaking)
         try await eventually("the next message went to the same bot") { shop.hub.calls("chat_send").count == 2 }
         #expect(glasses.shown?.thread?.name == "docs")
-        try await eventually("it follows on") { glasses.shown?.said.first == "You: And tell QA" }
+        try await eventually("it follows on") { glasses.shown?.said == ["You: And tell QA", "Sent"] }
         // The reply before is one page back.
         press("earlier")
         #expect(glasses.shown?.said.contains("Shipped it. All tests") == true)
@@ -184,6 +184,24 @@ import VoiceKit
         #expect(glasses.shown?.said == pages.last)
         press("newest")
         #expect(glasses.shown?.said == ["You: ship it", "Shipped it."] && glasses.shown?.focused == "talk")
+    }
+
+    /// Only begun over the reply, a chat's first words are read whole with Earlier.
+    @Test func aFirstMessageCutOffIsReadWhole() async throws {
+        let shop = try Workshop(glasses: glasses, voice: voice, quiet: true, current: Workshop.support)
+        defer { shop.handsFree.close() }
+        press(Screens.open(Workshop.support))
+        try await eventually("its chat was read") { shop.workspace.chats[Workshop.support]?.waitingRead == true }
+        await shop.handsFree.heard(String(repeating: "Hello how are you today? ", count: 12) + "END")
+        try shop.arrives("r1", in: "support", String(repeating: "All is well here. ", count: 30))
+        try await eventually("the reply shows") { glasses.shown?.said.contains { $0.hasPrefix("All is well") } == true }
+        #expect(glasses.shown?.said.first?.hasSuffix("…") == true && glasses.shown?.pressable.contains("earlier") == true)
+        press("earlier")
+        #expect(glasses.shown?.said.first?.hasSuffix("END") == true && glasses.shown?.pressable.last == "newest", "\(glasses.shown?.said ?? [])")
+        // There is nothing before it.
+        #expect(glasses.shown?.pressable.contains("earlier") == false)
+        press("newest")
+        #expect(glasses.shown?.said.first?.hasSuffix("…") == true)
     }
 
     @Test func messagesThatCannotBeReadSaySo() async throws {
@@ -287,6 +305,38 @@ import VoiceKit
         press(retry.id)
         try await shows(["You: ship it", "Sent"])
         #expect(shop.hub.calls("chat_send").count == 2)
+    }
+
+    /// What didn't go stays where it was said: Retry is with its words, never on a page that shows others.
+    @Test func anOlderMessageThatDidNotGoLeavesTheNewerOneAlone() async throws {
+        let shop = try Workshop(glasses: glasses, voice: voice, quiet: true, current: Workshop.docs)
+        defer { shop.handsFree.close() }
+        press(Screens.open(Workshop.docs))
+        try await eventually("its chat was read") { shop.workspace.chats[Workshop.docs]?.waitingRead == true }
+        shop.hub.fail("chat_send", "The disk is full.")
+        await shop.handsFree.heard("Publish the guide")
+        try await shows(["You: Publish the guide", "Not sent", "The disk is full."])
+        let failed = try #require(glasses.shown?.focused)
+        shop.hub.fail("chat_send", nil)
+        await shop.handsFree.heard("Wait for review")
+        try await shows(["You: Wait for review", "Sent"])
+        #expect(glasses.shown?.pressable == ["talk", "earlier", "home"] && glasses.shown?.thread?.status == "1 not sent")
+        // The new reply goes on as any other: Talk alone while it is written, and no Retry on its pages.
+        try shop.writes("r1", in: "docs", "Waiting for")
+        try await shows(["You: Wait for review", "Waiting for"])
+        #expect(glasses.shown?.pressable == ["talk"])
+        try shop.arrives("r1", in: "docs", "Waiting for review.\n\n" + String(repeating: "Review pending. ", count: 28))
+        try await eventually("it is whole") { glasses.shown?.pressable.contains("next") == true }
+        #expect(glasses.shown?.focused == "talk" && glasses.shown?.pressable.contains(failed) == false)
+
+        // Back at its words, Retry is there, and Talk is still the first.
+        press("earlier")
+        try await eventually("its words show") { glasses.shown?.said.contains("You: Publish the guide") == true }
+        #expect(glasses.shown?.said.contains("The disk is full.") == true && glasses.shown?.controls.first?.id == "talk")
+        #expect(glasses.shown?.pressable.contains(failed) == true)
+        press(failed)
+        try await shows(["You: Publish the guide", "Sent"])
+        #expect(shop.hub.calls("chat_send").compactMap { $0["text"]?.string } == ["Publish the guide", "Wait for review", "Publish the guide"])
     }
 
     @Test func offlineItIsKeptAndGoesByItself() async throws {
@@ -396,6 +446,30 @@ import VoiceKit
         try await shows(["You: skip it for now", "Sent"])
     }
 
+    /// With a question open too, digits aren't taken for its options: they wait as they were said, beside the code asked
+    /// for now or as they began to talk.
+    @Test(arguments: ["42", "2", "Left"], [true, false]) func anOptionSaidBesideACodeGoesAsItWasSaid(_ words: String, stillOpen: Bool) async throws {
+        let voice = FakeVoice(said: words, waits: true)
+        let shop = try Workshop(glasses: glasses, voice: voice, quiet: true, current: Workshop.docs)
+        defer { shop.handsFree.close() }
+        press(Screens.open(Workshop.docs))
+        try await eventually("its chat was read") { shop.workspace.chats[Workshop.docs]?.waitingRead == true }
+        try shop.arrives("q", in: "docs", "Which side?", options: ["Left", "Right"])
+        try shop.asksForCode("c1", in: "docs")
+        try await eventually("the question shows") { glasses.shown?.text == ["Which side?"] }
+        press("talk")
+        try await eventually("it listens") { voice.isListening }
+        if !stillOpen { try shop.asksForCode("c1", in: "docs", isOpen: false) }
+        voice.stopListening()
+        try await eventually("they wait") { shop.handsFree.pending != nil }
+        #expect(shop.handsFree.pending?.question == "Send as a message to docs?" && shop.handsFree.pending?.words == "“\(words)”")
+        #expect(shop.handsFree.pending?.detail.contains("This answers its question.") == true && shop.handsFree.pending?.notes.count == 2)
+        #expect(shop.hub.calls("chat_send").isEmpty)
+        await shop.handsFree.confirm()
+        try await eventually("they went") { shop.hub.calls("chat_send").count == 1 }
+        #expect(shop.hub.calls("chat_send").first?["text"]?.string == words && shop.hub.calls("chat_send").first?["replyTo"] == nil)
+    }
+
     @Test func numbersSaidInAConversationWaitToo() async throws {
         voice.said = "run it with 3 workers"
         let shop = try await coded(asked: false)
@@ -477,8 +551,8 @@ import VoiceKit
         try await eventually("Retry shows") { glasses.shown?.controls.first?.label == "Retry" }
         shop.hub.fail("chat_send", nil)
         press(try #require(glasses.shown?.controls.first).id)
-        try await eventually("they went") { shop.hub.calls("chat_send").count == 2 }
-        #expect(shop.handsFree.pending == nil && shop.workspace.chats[Workshop.docs]?.outgoing.isEmpty == true)
+        try await shows(["You: run it with 3 workers", "Sent"])
+        #expect(shop.handsFree.pending == nil && shop.hub.calls("chat_send").count == 2)
     }
 
     @Test func retryAsksOnceForEachRequestComeSince() async throws {
@@ -580,8 +654,8 @@ import VoiceKit
         voice.said = "Thanks"
         glasses.onInput?(.select)
         #expect(voice.hushes == hushes + 1)
-        try await eventually("it was sent") { shop.hub.calls("chat_send").count == 2 }
-        #expect(shop.workspace.chats[Workshop.docs]?.messages.last?.text == "Thanks")
+        try await eventually("it was sent") { shop.workspace.chats[Workshop.docs]?.messages.last?.text == "Thanks" }
+        #expect(shop.hub.calls("chat_send").count == 2)
     }
 }
 
@@ -606,6 +680,19 @@ import VoiceKit
         for (markdown, plain) in rows { #expect(read(markdown) == plain, "\(markdown)") }
         #expect(Conversation.paragraphs("# Done\nAll of it").map(\.tone) == [.label, .plain])
         #expect(Conversation.paragraphs("1. First").first?.indent ?? 0 > 0)
+    }
+
+    /// However deep a list goes, its words keep room, and nothing written is left out.
+    @Test func deepListsKeepTheirWords() {
+        #expect(read("123456789. 123456789. 123456789. text").joined(separator: " ") == "123456789. 123456789. 123456789. text")
+        let deep = (0..<24).map { String(repeating: "  ", count: $0) + "- Level \($0)" }.joined(separator: "\n")
+        for width in [GlassesScreen.Layout.text - 8, GlassesScreen.Layout.yours - 8] {
+            let shown = Conversation.paragraphs(deep, width: width)
+            #expect(shown.allSatisfy { $0.indent <= width / 2 })
+            #expect(shown.flatMap(\.lines).contains { $0.hasSuffix("Level 23") })
+        }
+        // A width no letter fits in still ends.
+        #expect(GlassesText.lines("text", width: -30) == ["t", "e", "x", "t"])
     }
 
     @Test func aCardIsOneLine() {

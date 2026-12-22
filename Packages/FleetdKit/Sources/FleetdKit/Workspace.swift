@@ -608,6 +608,8 @@ public final class Workspace {
     private func change(_ id: String, in ref: ProjectRef, _ body: (inout OutgoingMessage) -> Void) {
         guard let at = chats[ref]?.outgoing.firstIndex(where: { $0.id == id }) else { return }
         body(&chats[ref]!.outgoing[at])
+        let row = chats[ref]!.outgoing[at]
+        chats[ref]!.outgoing[at].failedAfter = row.failure == nil ? nil : row.failedAfter ?? chats[ref]?.messages.last?.seq ?? bot(ref)?.chat?.lastSeq
     }
 
     /// Sends one message once those before it went. Why it didn't go, if so.

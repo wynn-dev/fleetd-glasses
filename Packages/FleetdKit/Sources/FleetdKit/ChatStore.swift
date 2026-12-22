@@ -93,6 +93,7 @@ public final class ChatStore: Sendable {
             let reply: Reply?
             let sentAt: Date
             let failure: String?
+            let failedAfter: Int?
             let uploaded: [String: String]
             let answering: Set<String>?
         }
@@ -119,6 +120,7 @@ public final class ChatStore: Sendable {
                 outgoing: paper.outgoing.map { row in
                     var message = OutgoingMessage(id: row.id, text: row.text, photos: photos(row.photos), reply: row.reply, sentAt: row.sentAt)
                     message.failure = row.failure
+                    message.failedAfter = row.failedAfter
                     message.uploaded = row.uploaded
                     message.answering = row.answering
                     // On its way when the app went: the workspace may have it, and its id tells.
@@ -144,7 +146,7 @@ public final class ChatStore: Sendable {
             } else {
                 func pictures(_ photos: [Photo]) -> [Paper.Picture] { photos.map { Paper.Picture(id: $0.id, name: $0.name, mime: $0.mime) } }
                 let paper = Paper(ref: ref, text: written.draft.text, photos: pictures(written.draft.photos), reply: written.draft.reply, outgoing: written.outgoing.map {
-                    Paper.Row(id: $0.id, text: $0.text, photos: pictures($0.photos), reply: $0.reply, sentAt: $0.sentAt, failure: $0.failure, uploaded: $0.uploaded, answering: $0.answering)
+                    Paper.Row(id: $0.id, text: $0.text, photos: pictures($0.photos), reply: $0.reply, sentAt: $0.sentAt, failure: $0.failure, failedAfter: $0.failedAfter, uploaded: $0.uploaded, answering: $0.answering)
                 })
                 if let data = try? JSONEncoder().encode(paper) { Self.save(data, to: file) }
             }

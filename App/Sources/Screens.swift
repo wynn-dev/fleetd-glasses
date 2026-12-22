@@ -74,17 +74,18 @@ enum Screens {
     static let earlier = Control("earlier", "Earlier")
 
     /// A bot's conversation at one of its pages. While the reply goes on by itself Talk is alone in the bar: nothing can
-    /// move the highlight off it.
-    static func conversation(_ bot: Bot, pages: [Conversation.Page], at spot: Conversation.Spot, status: String?, retry: String?, isEarlier: Bool, goesOn: Bool, pinched: String?) -> GlassesScreen {
+    /// move the highlight off it. `retry` is a message on this page: highlighted first only as the newest there is.
+    static func conversation(_ bot: Bot, pages: [Conversation.Page], at spot: Conversation.Spot, status: String?, retry: String?, isNewest: Bool, isEarlier: Bool, goesOn: Bool, pinched: String?) -> GlassesScreen {
         let at = min(spot.page, pages.count - 1)
         let isMore = at < pages.count - 1
         var controls = [talk]
         if !goesOn {
-            if let retry { controls.insert(Control("retry.\(retry)", "Retry"), at: 0) }
+            if let retry { controls.insert(Control("retry.\(retry)", "Retry"), at: isNewest ? 0 : 1) }
             if isMore { controls.append(next) }
-            // Five don't fit in the bar.
-            if isEarlier, retry == nil || !isMore { controls.append(earlier) }
-            controls.append(spot.following ? home : newest)
+            // Five don't fit in the bar: reading back, both ways on stay.
+            let isFull = retry != nil && isMore && isEarlier
+            if isEarlier, !isFull || !spot.following { controls.append(earlier) }
+            if !isFull || spot.following { controls.append(spot.following ? home : newest) }
         }
         // The next pinch reads on the same way, and never opens the microphone where that way ends.
         let focus: Control? = switch pinched {

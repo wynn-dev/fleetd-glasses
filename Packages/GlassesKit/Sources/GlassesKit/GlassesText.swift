@@ -70,7 +70,7 @@ public enum GlassesText {
             if !line.isEmpty { lines.append(mark.isEmpty ? line : line + " " + mark) }
             var rest = word[...]
             var left = size
-            while left > limit {
+            while left > limit, !rest.isEmpty {
                 var end = rest.startIndex
                 var taken = 0.0
                 var after: String.Index?

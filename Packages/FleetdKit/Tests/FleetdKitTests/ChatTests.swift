@@ -499,6 +499,19 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         #expect(launch().chats[bakery]?.outgoing.isEmpty ?? true)
     }
 
+    /// It keeps its place, before what came since, when the app starts again.
+    @Test func whatDidNotGoKnowsWhatItCameAfter() async throws {
+        let first = launch()
+        hub.answer("chat_history", page([message(1), message(2)]))
+        hub.answer("chat_history", page([]))
+        await first.open(bakery)
+        hub.fail("chat_send", HubError(code: "disk_full", message: "The disk is full."))
+        #expect(await first.send("One", to: bakery) == "The disk is full.")
+        #expect(first.chats[bakery]?.outgoing.first?.failedAfter == 2)
+        first.settle()
+        #expect(launch().chats[bakery]?.outgoing.first?.failedAfter == 2)
+    }
+
     private func question(_ seq: Int) -> String {
         message(seq, "lead", "Which oven?", more: #","parts":[{"start":0,"end":11,"block":{"v":1,"kind":"ask","question":"Which oven?","options":["Left","Right"]}}]"#)
     }

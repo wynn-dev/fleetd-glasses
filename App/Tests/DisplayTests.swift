@@ -74,7 +74,8 @@ import UIKit
         #expect(glasses.shown?.text == ["“Full changelog”"] && glasses.shown?.note == ["This answers its question."])
         #expect(shop.hub.calls("chat_send").isEmpty)
         press("confirm")
-        try await eventually("it was sent") { shop.hub.calls("chat_send").count == 1 }
+        // Until the hub has said it took the words, its question is still open.
+        try await eventually("it was sent") { glasses.shown?.said.last == "Sent" }
         // Answered: the next message isn't asked about.
         await shop.handsFree.heard("tell docs thanks")
         #expect(shop.handsFree.pending == nil)

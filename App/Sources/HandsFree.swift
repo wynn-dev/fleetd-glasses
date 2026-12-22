@@ -426,6 +426,18 @@ final class HandsFree {
         let ask = bound.flatMap { bound in now.asks.first { $0.id == bound.id } }
         let context = VoiceContext(bots: bots.map(\.title), pendingAsk: bound.map(Self.pending))
         guard let intent = CommandParser.parse(said, context: context) else { return }
+        // Beside a sign-in, a code or an import, "42" or "2" may be meant for that: it isn't taken for one of a
+        // question's options, but waits like all else said there.
+        let isPick = switch intent {
+        case .answer, .noSuchOption: true
+        default: false
+        }
+        if case .choice? = context.pendingAsk, let bound, isPick,
+           let ref = [unnamed(addressee)?.ref, bound.project].compactMap({ $0 }).first(where: { ref in (beside + now.requests).contains { $0.project == ref } }),
+           let bot = workspace.bot(ref) {
+            model.go(to: ref)
+            return await pass(.words(said.trimmingCharacters(in: .whitespacesAndNewlines)), to: ref, named: bot.title, answering: answered(by: ref, now, beside: beside))
+        }
         switch intent {
         case .send(let text, let name):
             guard let bot = target(named: name, addressee) else { return }
@@ -822,6 +834,9 @@ final class HandsFree {
                 spot = Conversation.Spot(from: chat.turns[earlier].id, following: false, whole: true)
                 // The page before is read ahead, so the next pinch finds it there.
                 if earlier < 5 { readOlder(ref) }
+            } else if chat.turns.indices.contains(start), chat.isCut(at: start, spot) {
+                // Nothing before it: their own words, only begun over the reply, are read whole.
+                spot = Conversation.Spot(from: chat.turns[start].id, following: false, whole: true)
             } else {
                 readOlder(ref, from: spot)
             }
@@ -947,11 +962,13 @@ final class HandsFree {
             let chat = chat(ref)
             let now = chat.now(bot, workspace.chats[ref])
             let pages = pages(of: chat, at: spot, in: ref)
-            let isEarlier = spot.page > 0 || workspace.chats[ref]?.moreBefore == true || chat.start(of: spot).flatMap(chat.earlier) != nil
+            let page = pages[min(spot.page, pages.count - 1)]
+            let start = chat.start(of: spot)
+            let isEarlier = spot.page > 0 || workspace.chats[ref]?.moreBefore == true || start.flatMap(chat.earlier) != nil || start.map { chat.isCut(at: $0, spot) } == true
             // Being written or said, it turns its own pages: nothing to move the highlight to, so nothing moves it.
             let goesOn = spot.following && !paused && (now.isGoing || voice.isSpeaking && pages.count > spot.page + 1)
-            return Screens.conversation(bot, pages: pages, at: spot, status: mark(ref, now, pages[min(spot.page, pages.count - 1)].date, following: spot.following),
-                                        retry: spot.following ? now.retry : nil, isEarlier: isEarlier, goesOn: goesOn, pinched: pinched)
+            return Screens.conversation(bot, pages: pages, at: spot, status: mark(ref, now, page, unsent: chat.turns.dropLast().count { $0.failure != nil && !page.unsent.contains($0.id) }, following: spot.following),
+                                        retry: page.unsent.last, isNewest: page.unsent.last == chat.turns.last?.id, isEarlier: isEarlier, goesOn: goesOn, pinched: pinched)
         case .ask(let ask, let page):
             guard let bot = workspace.bot(ask.project) else { break }
             return Screens.ask(ask, from: bot, page: page)
@@ -966,16 +983,17 @@ final class HandsFree {
     }
 
     /// What stands beside a conversation's name: the most pressing of what there is to know, in a few words.
-    private func mark(_ ref: ProjectRef, _ now: Conversation.Now, _ date: Date?, following: Bool) -> String? {
+    private func mark(_ ref: ProjectRef, _ now: Conversation.Now, _ page: Conversation.Page, unsent: Int, following: Bool) -> String? {
         if let notice { return notice }
         if workspace?.phase != .live { return "Reconnecting" }
         if !following {
             if unheard.contains(where: { $0.ref == ref }) { return "New reply" }
-            return date.map { Screens.when($0) }
+            return page.date.map { Screens.when($0) }
         }
         let others = news.filter { $0.asked && $0.ref != ref }.compactMap { workspace?.bot($0.ref)?.title }
         if let one = others.first { return Screens.replied(others.count == 1 ? one : nil, count: others.count) }
-        return now.isWorking ? "Working" : nil
+        if now.isWorking { return "Working" }
+        return unsent > 0 ? "\(unsent) not sent" : nil
     }
 
     /// Puts the screen for now on the display. Each send redraws it all and moves the highlight back to the start: what

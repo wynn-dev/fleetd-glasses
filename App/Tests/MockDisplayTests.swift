@@ -115,6 +115,15 @@ import Testing
         try await expect("Not sent", "short-not-sent")
         glasses.press("home")
         try await expect("Not sent", "home-not-sent")
+        // One that went since leaves it behind: Retry is with its words.
+        glasses.press(Screens.open(Workshop.docs))
+        shop.hub.fail("chat_send", nil)
+        voice.said = "wait for the review first"
+        try await talk(voice)
+        try await expect("1 not sent", "short-one-not-sent")
+        glasses.press("earlier")
+        try await expect("Retry", "short-not-sent-earlier")
+        glasses.press("home")
         glasses.press(Screens.open(Workshop.storefront))
         shop.hub.fail("chat_send", "Not connected.", code: "offline")
         shop.workspace.apply(.phase(.retrying(reason: "Not connected")))

@@ -35,6 +35,19 @@ struct Conversation {
         let isMine: Bool
         let source: Source
 
+        /// Its place in the chat: after what was there as it failed, or last while it is on its way.
+        var seq: Int {
+            switch source {
+            case .message(let message): message.seq
+            case .outgoing(let message): message.failedAfter ?? .max
+            }
+        }
+
+        /// Why it didn't go.
+        var failure: String? {
+            if case .outgoing(let message) = source { message.failure } else { nil }
+        }
+
         /// Still being written.
         var isLive: Bool {
             if case .message(let message) = source { !message.isFinal } else { false }
@@ -49,8 +62,6 @@ struct Conversation {
     struct Now {
         /// Shown under them, where the reply will be.
         var status: [Paragraph] = []
-        /// The message that can be sent again.
-        var retry: String?
         /// Being sent or written this moment.
         var isGoing = false
         /// The lead is at work, though its last message is whole.
@@ -63,6 +74,8 @@ struct Conversation {
         var date: Date?
         /// The lead's words on it, to find what is being said aloud.
         var words = ""
+        /// The messages that didn't go whose words are on it: what can be sent again from here.
+        var unsent: [String] = []
     }
 
     let turns: [Turn]
@@ -81,7 +94,10 @@ struct Conversation {
             default: nil
             }
         }
-        turns = said + (log?.outgoing ?? []).map { Turn(id: $0.id, isMine: true, source: .outgoing($0)) }
+        turns = (log?.outgoing ?? []).reduce(into: said) { turns, message in
+            let turn = Turn(id: message.id, isMine: true, source: .outgoing(message))
+            turns.insert(turn, at: turns.firstIndex { $0.seq > turn.seq } ?? turns.endIndex)
+        }
         self.me = me
         self.pullRequest = pullRequest
     }
@@ -112,14 +128,14 @@ struct Conversation {
         for at in turns.indices.prefix(start).reversed() {
             let bubble = Thread.Bubble(turns[at].isMine ? .you : .lead, paragraphs(of: turns[at]))
             guard !bubble.paragraphs.isEmpty else { continue }
-            room -= Layout.gap + bubble.height
+            room -= Layout.gap + bubble.height + Self.height(ofFailure: turns[at])
             guard room >= 0 || found == nil else { break }
             found = at
         }
         return found
     }
 
-    /// What is happening: not sent and why, on its way, or the lead at work.
+    /// What is happening: on its way, or the lead at work. What didn't go says so itself, wherever it is.
     func now(_ bot: Bot?, _ log: ChatLog?) -> Now {
         let isWorking = bot?.activity == .working
         guard let last = turns.last else {
@@ -128,9 +144,7 @@ struct Conversation {
         }
         switch last.source {
         case .outgoing(let message):
-            if let why = message.failure {
-                return Now(status: [Paragraph(["Not sent"], .label), Self.quiet(why)], retry: message.id)
-            }
+            if message.failure != nil { return Now() }
             if message.waiting { return Now(status: [Self.quiet("Sends once you're back online")]) }
             return Now(status: [Self.quiet("Sending")], isGoing: true)
         case .message(let message):
@@ -151,7 +165,7 @@ struct Conversation {
         var room = Layout.bubbles
 
         /// Two lines, so what grows from one line to two doesn't move to the next page.
-        func add(_ from: Thread.From, _ paragraphs: [Paragraph], date: Date?) {
+        func add(_ from: Thread.From, _ paragraphs: [Paragraph], date: Date?, failed: String? = nil) {
             var open: [Paragraph] = []
             func close() {
                 if !open.isEmpty { page.bubbles.append(Thread.Bubble(from, open)) }
@@ -175,6 +189,7 @@ struct Conversation {
                     let taken = rest.prefix(max(1, Int((room - over) / paragraph.style.lineHeight)))
                     if page.bubbles.isEmpty, open.isEmpty { page.date = date }
                     if from == .lead { page.words += " " + Self.plain(([paragraph.mark ?? ""] + taken).joined(separator: " ")) }
+                    if let failed, from == .you, page.unsent.last != failed { page.unsent.append(failed) }
                     open.append(Paragraph(Array(taken), paragraph.tone, mark: rest.startIndex == paragraph.lines.startIndex ? paragraph.mark : nil, indent: paragraph.indent))
                     room -= over + Double(taken.count) * paragraph.style.lineHeight
                     rest = rest.dropFirst(taken.count)
@@ -188,15 +203,16 @@ struct Conversation {
                 let turn = turns[at]
                 var paragraphs = paragraphs(of: turn)
                 // Reading back, a message that would be cut off goes to the next page if that shows it whole.
-                let height = Layout.gap + Thread.Bubble(turn.isMine ? .you : .lead, paragraphs).height
+                let height = Layout.gap + Thread.Bubble(turn.isMine ? .you : .lead, paragraphs).height + Self.height(ofFailure: turn)
                 if whole, !page.bubbles.isEmpty, !paragraphs.isEmpty, room < height, height <= Layout.bubbles {
                     pages.append(page)
                     page = Page()
                     room = Layout.bubbles
                     if pages.count == limit { break }
                 }
-                if at == start, !whole, turn.isMine { paragraphs = Self.begun(paragraphs, lines: 4) }
-                add(turn.isMine ? .you : .lead, paragraphs, date: turn.date)
+                if at == start, !whole, turn.isMine { paragraphs = Self.begun(paragraphs, lines: Self.begins) }
+                add(turn.isMine ? .you : .lead, paragraphs, date: turn.date, failed: turn.failure == nil ? nil : turn.id)
+                if let why = turn.failure, pages.count < limit { add(.status, Self.failed(why), date: nil) }
             }
         }
         if !status.isEmpty, pages.count < limit {
@@ -205,6 +221,20 @@ struct Conversation {
         }
         if pages.count < limit, !page.bubbles.isEmpty || pages.isEmpty { pages.append(page) }
         return pages
+    }
+
+    private static func failed(_ why: String) -> [Paragraph] { [Paragraph(["Not sent"], .label), quiet(why)] }
+
+    private static func height(ofFailure turn: Turn) -> Double {
+        turn.failure.map { Layout.gap + Thread.Bubble(.status, failed($0)).height } ?? 0
+    }
+
+    /// How many lines of the person's own words stand over the newest reply.
+    private static let begins = 4
+
+    /// Whether the person's words a spot starts at are only begun there.
+    func isCut(at start: Int, _ spot: Spot) -> Bool {
+        !spot.whole && turns[start].isMine && paragraphs(of: turns[start]).reduce(0) { $0 + $1.lines.count } > Self.begins
     }
 
     /// The first page after `page` where this sentence, being said aloud, begins; `nil` while it is on this one.
@@ -344,11 +374,23 @@ struct Conversation {
                         mark = "•"
                         of = .quiet
                     }
-                    let inner = indent + max(28, GlassesText.width(mark) + Layout.textGap)
+                    // Nested so deep that little room is left, a mark goes before its words instead of beside them.
+                    let beside = indent + max(28, GlassesText.width(mark) + Layout.textGap)
+                    let hangs = beside <= width / 2
+                    let inner = hangs ? beside : indent
                     var lines = paragraphs(item.blocks, indent: inner, tone: of, width: width, line: line)
                     guard let first = lines.first else { return [] }
-                    lines[0] = Paragraph(first.lines, first.tone, mark: mark, indent: inner)
-                    if case .task(true) = item.mark { lines[0] = Paragraph(GlassesText.lines("Done: " + first.lines.joined(separator: " "), width: width - inner), .quiet, mark: mark, indent: inner) }
+                    var words = first.lines
+                    var tone = first.tone
+                    var before = hangs ? [] : [mark]
+                    // A list that starts with a list: its number is part of what was written.
+                    if let number = first.mark, number != "•" { before.append(number) }
+                    if case .task(true) = item.mark {
+                        before.append("Done:")
+                        tone = .quiet
+                    }
+                    if !before.isEmpty { words = GlassesText.lines((before + words).joined(separator: " "), tone == .label ? .meta : .body, width: width - inner) }
+                    lines[0] = Paragraph(words, tone, mark: hangs ? mark : nil, indent: inner)
                     return lines
                 }
             }
