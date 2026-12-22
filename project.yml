@@ -73,6 +73,7 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSCameraUsageDescription: Scan your workspace's pairing code.
+        NSPhotoLibraryAddUsageDescription: Save pictures from your chats.
         NSMicrophoneUsageDescription: Speak to your bots' leads.
         NSSpeechRecognitionUsageDescription: Turn what you say into messages for your bots' leads.
         NSBluetoothAlwaysUsageDescription: Connect to your glasses.

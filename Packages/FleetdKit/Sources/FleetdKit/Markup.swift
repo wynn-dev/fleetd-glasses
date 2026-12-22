@@ -44,6 +44,11 @@ public struct Markup: Equatable, Sendable {
         self.reports = reports
     }
 
+    /// The message's, parsed once: a finished one is kept whole, a streaming one by its pieces.
+    public static func of(_ source: String, streaming: Bool = false) -> Markup {
+        streaming ? Markup(source, streaming: true) : MarkupCache.shared.markup(of: source)
+    }
+
     /// Its words without any marks, a line a block: what is copied as text, or read out.
     public var plain: String { Self.plain(blocks) }
 
@@ -266,6 +271,22 @@ extension Markup {
     private static func closes(_ line: Substring, _ fence: Substring) -> Bool {
         let text = line.trimmingCharacters(in: .whitespaces)
         return text.count >= fence.count && text.allSatisfy { $0 == fence.first }
+    }
+}
+
+/// Finished messages by their source.
+private final class MarkupCache: @unchecked Sendable {
+    static let shared = MarkupCache()
+    private final class Box { let markup: Markup; init(_ markup: Markup) { self.markup = markup } }
+    private let cache = NSCache<NSString, Box>()
+
+    init() { cache.countLimit = 1500 }
+
+    func markup(of source: String) -> Markup {
+        if let box = cache.object(forKey: source as NSString) { return box.markup }
+        let markup = Markup(source)
+        cache.setObject(Box(markup), forKey: source as NSString)
+        return markup
     }
 }
 
