@@ -140,7 +140,7 @@ public struct OutgoingMessage: Identifiable, Equatable, Sendable {
     public var sentAt = Date.now
     /// Why it didn't go: it stays until it is sent again or deleted.
     public var failure: String?
-    /// The chat's newest message as it failed: it stands after that one, before what came since.
+    /// The chat's newest message as it failed, set whenever it has: it stands after that one, before what came since.
     public internal(set) var failedAfter: Int?
     /// Written, or cut off, without a connection: it goes by itself when the workspace is back.
     public var waiting = false

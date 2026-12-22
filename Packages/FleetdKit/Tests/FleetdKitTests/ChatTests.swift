@@ -512,6 +512,28 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         #expect(launch().chats[bakery]?.outgoing.first?.failedAfter == 2)
     }
 
+    /// The version before this kept no place for it: it gets one as the app starts, and keeps it.
+    @Test func whatDidNotGoBeforeAnUpdateGetsItsPlace() async throws {
+        let first = launch()
+        hub.answer("chat_history", page([message(1), message(2)]))
+        hub.answer("chat_history", page([]))
+        await first.open(bakery)
+        hub.fail("chat_send", HubError(code: "disk_full", message: "The disk is full."))
+        await first.send("One", to: bakery)
+        first.settle()
+        let kept = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.first { $0.lastPathComponent == "written.json" })
+        let paper = try String(contentsOf: kept, encoding: .utf8)
+        let before = paper.replacing(/"failedAfter":2,?/, with: "")
+        #expect(before != paper)
+        try before.write(to: kept, atomically: true, encoding: .utf8)
+
+        let updated = launch()
+        #expect(updated.chats[bakery]?.outgoing.first?.failure == "The disk is full.")
+        #expect(updated.chats[bakery]?.outgoing.first?.failedAfter == 2)
+        updated.settle()
+        #expect(try String(contentsOf: kept, encoding: .utf8).contains(#""failedAfter":2"#))
+    }
+
     private func question(_ seq: Int) -> String {
         message(seq, "lead", "Which oven?", more: #","parts":[{"start":0,"end":11,"block":{"v":1,"kind":"ask","question":"Which oven?","options":["Left","Right"]}}]"#)
     }

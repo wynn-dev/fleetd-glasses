@@ -339,6 +339,31 @@ import VoiceKit
         #expect(shop.hub.calls("chat_send").compactMap { $0["text"]?.string } == ["Publish the guide", "Wait for review", "Publish the guide"])
     }
 
+    /// Two that didn't go, with nothing said before them: each has a page with its own Retry.
+    @Test func retryIsForTheWordsOnItsPage() async throws {
+        let shop = try Workshop(glasses: glasses, voice: voice, quiet: true, current: Workshop.support)
+        defer { shop.handsFree.close() }
+        press(Screens.open(Workshop.support))
+        try await eventually("its chat was read") { shop.workspace.chats[Workshop.support]?.waitingRead == true }
+        shop.hub.fail("chat_send", "The disk is full.")
+        for words in ["Hold the release", "Tell the shop", "Ship the release"] {
+            await shop.handsFree.heard(words)
+            try await shows(["You: \(words)", "Not sent", "The disk is full."])
+        }
+        press("earlier")
+        try await shows(["You: Tell the shop", "Not sent", "The disk is full."])
+        press("earlier")
+        try await shows(["You: Hold the release", "Not sent", "The disk is full."])
+        press("next")
+        try await shows(["You: Tell the shop", "Not sent", "The disk is full."])
+        press("earlier")
+        try await shows(["You: Hold the release", "Not sent", "The disk is full."])
+        shop.hub.fail("chat_send", nil)
+        press(try #require(glasses.shown?.pressable.first { $0.hasPrefix("retry.") }))
+        try await eventually("it went") { shop.hub.calls("chat_send").count == 4 }
+        #expect(shop.hub.calls("chat_send").last?["text"]?.string == "Hold the release")
+    }
+
     @Test func offlineItIsKeptAndGoesByItself() async throws {
         let shop = try Workshop(glasses: glasses, voice: voice, quiet: true, current: Workshop.docs)
         defer { shop.handsFree.close() }

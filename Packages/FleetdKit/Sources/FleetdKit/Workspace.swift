@@ -181,6 +181,11 @@ public final class Workspace {
             guard !written.outgoing.isEmpty else { continue }
             restore(ref)
             chats[ref, default: ChatLog()].outgoing = written.outgoing
+            // Kept by a version that didn't note its place: it stands after what this phone has by now.
+            let unplaced = written.outgoing.indices.filter { written.outgoing[$0].failure != nil && written.outgoing[$0].failedAfter == nil }
+            guard !unplaced.isEmpty else { continue }
+            for at in unplaced { chats[ref]!.outgoing[at].failedAfter = newest(ref) }
+            keepWritten(ref)
         }
     }
 
@@ -609,8 +614,11 @@ public final class Workspace {
         guard let at = chats[ref]?.outgoing.firstIndex(where: { $0.id == id }) else { return }
         body(&chats[ref]!.outgoing[at])
         let row = chats[ref]!.outgoing[at]
-        chats[ref]!.outgoing[at].failedAfter = row.failure == nil ? nil : row.failedAfter ?? chats[ref]?.messages.last?.seq ?? bot(ref)?.chat?.lastSeq
+        chats[ref]!.outgoing[at].failedAfter = row.failure == nil ? nil : row.failedAfter ?? newest(ref)
     }
+
+    /// The newest message known of a chat: 0 while it has none.
+    private func newest(_ ref: ProjectRef) -> Int { max(chats[ref]?.messages.last?.seq ?? 0, bot(ref)?.chat?.lastSeq ?? 0) }
 
     /// Sends one message once those before it went. Why it didn't go, if so.
     @discardableResult

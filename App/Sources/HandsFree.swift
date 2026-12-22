@@ -967,8 +967,8 @@ final class HandsFree {
             let isEarlier = spot.page > 0 || workspace.chats[ref]?.moreBefore == true || start.flatMap(chat.earlier) != nil || start.map { chat.isCut(at: $0, spot) } == true
             // Being written or said, it turns its own pages: nothing to move the highlight to, so nothing moves it.
             let goesOn = spot.following && !paused && (now.isGoing || voice.isSpeaking && pages.count > spot.page + 1)
-            return Screens.conversation(bot, pages: pages, at: spot, status: mark(ref, now, page, unsent: chat.turns.dropLast().count { $0.failure != nil && !page.unsent.contains($0.id) }, following: spot.following),
-                                        retry: page.unsent.last, isNewest: page.unsent.last == chat.turns.last?.id, isEarlier: isEarlier, goesOn: goesOn, pinched: pinched)
+            return Screens.conversation(bot, pages: pages, at: spot, status: mark(ref, now, page, unsent: chat.turns.dropLast().count { $0.failure != nil && $0.id != page.unsent }, following: spot.following),
+                                        retry: page.unsent, isNewest: page.unsent == chat.turns.last?.id, isEarlier: isEarlier, goesOn: goesOn, pinched: pinched)
         case .ask(let ask, let page):
             guard let bot = workspace.bot(ask.project) else { break }
             return Screens.ask(ask, from: bot, page: page)

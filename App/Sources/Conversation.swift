@@ -74,8 +74,8 @@ struct Conversation {
         var date: Date?
         /// The lead's words on it, to find what is being said aloud.
         var words = ""
-        /// The messages that didn't go whose words are on it: what can be sent again from here.
-        var unsent: [String] = []
+        /// The message that didn't go whose words are on it, one at most: what can be sent again from here.
+        var unsent: String?
     }
 
     let turns: [Turn]
@@ -125,11 +125,14 @@ struct Conversation {
     func earlier(than start: Int) -> Int? {
         var room = Layout.bubbles - GlassesText.Style.body.lineHeight
         var found: Int?
+        var hasUnsent = false
         for at in turns.indices.prefix(start).reversed() {
             let bubble = Thread.Bubble(turns[at].isMine ? .you : .lead, paragraphs(of: turns[at]))
             guard !bubble.paragraphs.isEmpty else { continue }
             room -= Layout.gap + bubble.height + Self.height(ofFailure: turns[at])
-            guard room >= 0 || found == nil else { break }
+            // Two that didn't go are never on one page.
+            guard room >= 0 && !(hasUnsent && turns[at].failure != nil) || found == nil else { break }
+            hasUnsent = hasUnsent || turns[at].failure != nil
             found = at
         }
         return found
@@ -189,7 +192,7 @@ struct Conversation {
                     let taken = rest.prefix(max(1, Int((room - over) / paragraph.style.lineHeight)))
                     if page.bubbles.isEmpty, open.isEmpty { page.date = date }
                     if from == .lead { page.words += " " + Self.plain(([paragraph.mark ?? ""] + taken).joined(separator: " ")) }
-                    if let failed, from == .you, page.unsent.last != failed { page.unsent.append(failed) }
+                    if let failed { page.unsent = failed }
                     open.append(Paragraph(Array(taken), paragraph.tone, mark: rest.startIndex == paragraph.lines.startIndex ? paragraph.mark : nil, indent: paragraph.indent))
                     room -= over + Double(taken.count) * paragraph.style.lineHeight
                     rest = rest.dropFirst(taken.count)
@@ -204,7 +207,10 @@ struct Conversation {
                 var paragraphs = paragraphs(of: turn)
                 // Reading back, a message that would be cut off goes to the next page if that shows it whole.
                 let height = Layout.gap + Thread.Bubble(turn.isMine ? .you : .lead, paragraphs).height + Self.height(ofFailure: turn)
-                if whole, !page.bubbles.isEmpty, !paragraphs.isEmpty, room < height, height <= Layout.bubbles {
+                let isCut = whole && !page.bubbles.isEmpty && !paragraphs.isEmpty && room < height && height <= Layout.bubbles
+                // Beside another that didn't go, or why it didn't, Retry could be for either.
+                let isEither = turn.failure != nil && (page.unsent != nil || page.bubbles.contains { $0.from == .status })
+                if isCut || isEither {
                     pages.append(page)
                     page = Page()
                     room = Layout.bubbles
