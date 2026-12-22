@@ -5,7 +5,8 @@ import Testing
 @testable import FleetdGlasses
 
 /// A sign-in, a code or an import only the fleetd app may take: shown with where to finish it, on the glasses too, and
-/// nothing said to them answers it. A code by itself isn't sent; other words wait for a yes.
+/// nothing said to them answers it. A code by itself isn't sent; other words wait for a yes. With no request known, a
+/// code still waits for a yes, and other words go at once.
 @MainActor @Suite struct HandoffTests {
     private let inventory = ProjectRef(machineId: "devbox", projectId: "inventory")
 
@@ -80,7 +81,7 @@ import Testing
         #expect(talk.glasses.shown?.text.first == first)
     }
 
-    nonisolated private static let codes = ["123456", "Tell inventory 123456", "four eight two nine one three", "Tell inventory A7K9Q2", "Tell inventory A7 K9 Q2"]
+    nonisolated private static let codes = ["123456", "Tell inventory 123456", "four eight two nine one three", "Tell inventory A7K9Q2", "Tell inventory A7 K9 Q2", "Tell inventory abc 123", "Tell inventory ABC 123", "123456 to inventory.", "The code is 123456"]
 
     /// It may be the secret itself: it goes nowhere, isn't shown, and they hear where it belongs. However far back the
     /// request is.
@@ -148,8 +149,9 @@ import Testing
     }
 
     /// The import waits in a chat never opened: found though the workspace never marked that bot as waiting, or no
-    /// longer does as someone wrote there meanwhile. What can't be read may be open.
-    @Test(arguments: ["unmarked", "written", "closed", "unreachable"], ["Tell docs 123456", "Tell docs A7 K9 Q2", "Tell docs check the shipment"])
+    /// longer does as someone wrote there meanwhile. What can't be read may be open. One "dismissed" elsewhere before
+    /// this phone knew of it holds back only a code, until a yes.
+    @Test(arguments: ["unmarked", "written", "closed", "unreachable", "dismissed"], ["Tell docs 123456", "Tell docs A7 K9 Q2", "Tell docs check the shipment"])
     func aRequestInAChatNotOpenedCounts(how: String, said: String) async throws {
         let docs = message(Self.asks[1].0).replacingOccurrences(of: #""projectId":"inventory""#, with: #""projectId":"docs""#)
         let waits = Waits(how == "unreachable" ? nil : [try JSONSerialization.jsonObject(with: Data(docs.utf8))])
@@ -189,18 +191,51 @@ import Testing
             waits.messages = []
             try event("chat.message", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"messageId":"m1","seq":1,"author":"lead","state":"final"}"#)
         }
+        if how == "dismissed" {
+            waits.messages = []
+            let dismissed = docs.replacingOccurrences(of: #""state":"open""#, with: #""state":"dismissed""#)
+            try event("chat.message", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"messageId":"m1","seq":1,"author":"lead","state":"final","message":\#(dismissed)}"#)
+        }
         talk.handsFree.talk()
         try await talk.settled()
+        let isWords = said.contains("shipment")
+        let words = isWords ? "Check the shipment" : String(said.dropFirst("Tell docs ".count))
+        if how == "dismissed", isWords {
+            #expect(talk.sent == [.string(words)])
+            return
+        }
         #expect(talk.sent.isEmpty)
-        guard said.contains("shipment") else {
+        guard isWords || how == "unreachable" || how == "dismissed" else {
             #expect(talk.handsFree.pending == nil)
-            let why = ["closed": "Not sent. This just closed: ", "unreachable": "Not sent. Couldn't check "][how] ?? "Not sent. Finish this in the fleetd app first: "
+            let why = how == "closed" ? "Not sent. This just closed: " : "Not sent. Finish this in the fleetd app first: "
             #expect(voice.spoken.last?.hasPrefix(why) == true, "\(voice.spoken)")
             return
         }
-        #expect(talk.handsFree.pending?.detail == "“Check the shipment”\n" + (how == "unreachable" ? "It may have a question waiting: this would answer it." : "This doesn't answer its request."))
+        let beside = ["unreachable": "\nIt may have a question waiting: this would answer it.", "dismissed": ""][how] ?? "\nThis doesn't answer its request."
+        #expect(talk.handsFree.pending?.detail == "“\(words)”" + beside)
         await talk.handsFree.confirm()
-        #expect(talk.sent == [.string("Check the shipment")])
+        #expect(talk.sent == [.string(words)])
+    }
+
+    /// Nothing waits, as far as this phone knows: a code is still held, then sent once on a yes and dropped on a no.
+    /// However it is written, and wherever the bot's name is. Other words go at once.
+    @Test(arguments: ["Tell inventory 123456", "123456", "482-913.", "four eight two nine one three", "Tell inventory abc 123", "Inventory, A7 K9 Q2.", "123456 to inventory", "Tell inventory the code is 123456"], [true, false])
+    func aCodeAlwaysWaitsForAYes(said: String, yes: Bool) async throws {
+        let talk = try await start(#""text":"All counted.""#, said: said)
+        defer { talk.close() }
+        talk.handsFree.talk()
+        try await talk.settled()
+        #expect(talk.handsFree.pending?.question == "Send as a message to Inventory?")
+        #expect(talk.sent.isEmpty)
+        if yes { await talk.handsFree.confirm() } else { talk.handsFree.cancelPending() }
+        #expect(talk.handsFree.pending == nil)
+        #expect(talk.sent.count == (yes ? 1 : 0))
+        await talk.handsFree.confirm()
+        #expect(talk.sent.count == (yes ? 1 : 0))
+
+        await talk.handsFree.heard("Tell inventory check the shipment")
+        #expect(talk.handsFree.pending == nil)
+        #expect(talk.sent.last == .string("Check the shipment"))
     }
 
     /// A request come while words wait for a yes: they are asked about it before anything goes, and a code isn't sent.

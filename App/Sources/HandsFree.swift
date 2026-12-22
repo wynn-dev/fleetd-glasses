@@ -8,10 +8,11 @@ import VoiceKit
 /// a headset's button), the words become an intent, and the intent acts on the current or named bot. Leads' replies
 /// and asks come back spoken and on the display, where the wearer can also open the bots and read (`Screens`).
 ///
-/// Plain messages go at once. Anything that answers an ask, any photo, and anything said while a sign-in, a code or an
-/// import is open waits for one confirmation on the glasses (a pinch) or the phone first, so a word the recognizer got
-/// wrong can't approve a deploy or send a picture. A code by itself isn't sent while one of those is open. A pinch
-/// says which screen it was on, and does nothing once the display has moved on to another.
+/// Plain messages go at once. Anything that answers an ask, any photo, a code by itself, and anything said while a
+/// sign-in, a code or an import is known to be open waits for one confirmation on the glasses (a pinch) or the phone
+/// first, so a word the recognizer got wrong can't approve a deploy or send a picture. A code by itself isn't sent at
+/// all while one of those is open. A pinch says which screen it was on, and does nothing once the display has moved on
+/// to another.
 ///
 /// What waits on the person is never kept: it is worked out afresh from the workspace's live state (`WaitingOnMe`)
 /// whenever the person is free and whenever that state changes, and so is the screen shown (`render`).
@@ -27,6 +28,7 @@ final class HandsFree {
             case photo(Data, caption: String, to: ProjectRef)
             /// Words for a lead with something waiting, or maybe waiting: a message answers a question, and may be meant
             /// for a request, so it goes only after a yes, and only while what waits is what the person was asked about.
+            /// Or a code by itself, whatever waits.
             case message(String, to: ProjectRef, answering: Answered)
         }
 
@@ -316,9 +318,10 @@ final class HandsFree {
             if refuses(text, to: bot.ref, named: bot.title, now, beside: beside) { return }
             // Any message to a lead answers the question it has waiting: so it needs a yes, like any other answer, and
             // an option misheard or said loosely ("run one") can't close the question by accident. So do words said
-            // beside a sign-in, a code or an import: they may be meant for it.
+            // beside a sign-in, a code or an import: they may be meant for it. And a code always does, as it may be
+            // meant for a request this phone never knew of.
             let answering = answered(by: bot.ref, now, beside: beside)
-            if !answering.isEmpty {
+            if !answering.isEmpty || isCode(text) {
                 return requestConfirmation(messageConfirmation(text, to: bot.ref, bot: bot.title, answering: answering))
             }
             // A reply quicker than the send's own result comes after "Sent", not under it.
@@ -339,11 +342,7 @@ final class HandsFree {
             report("There is no option \(number).", speak: true)
         case .snapshot(let caption, let name):
             guard let bot = target(named: name, addressee) else { return }
-            if let caption, SpokenCode.isAll(caption) {
-                await check(bot)
-                guard live else { return }
-                if refuses(caption, to: bot.ref, named: bot.title, waiting, beside: beside) { return }
-            }
+            if let caption, refuses(caption, to: bot.ref, named: bot.title, now, beside: beside) { return }
             await snapshot(caption: caption, for: bot)
         case .repeatLast:
             if !voice.repeatLast() { report("Nothing to repeat yet.", speak: true) }
@@ -358,18 +357,18 @@ final class HandsFree {
         }
     }
 
-    /// A code by itself goes nowhere while a sign-in, a code or an import is open at the bot, or was as the person began
-    /// to talk (`beside`): it may be the secret itself. They hear where it belongs, and it isn't shown. Whether so.
+    private func isCode(_ said: String) -> Bool { SpokenCode.isAll(said, bots: bots.map(\.title)) }
+
+    /// A code by itself goes nowhere while a sign-in, a code or an import is known open at the bot, or was as the person
+    /// began to talk (`beside`): it may be the secret itself. They hear where it belongs, and it isn't shown. Whether so.
     private func refuses(_ said: String, to ref: ProjectRef, named bot: String, _ now: WaitingOnMe, beside: [ChatMessage] = []) -> Bool {
-        guard SpokenCode.isAll(said) else { return false }
+        guard isCode(said) else { return false }
         func last(_ requests: [ChatMessage]) -> Handoff? { requests.last { $0.projectRef == ref }?.handoff }
         // While what waits is being read again, the one open as they began may well still be.
         if let open = last(now.requests) ?? (now.unread.contains(ref) ? last(beside) : nil) {
             report("Not sent. Finish this in the fleetd app first: \(open.title).", speak: true, on: bot)
         } else if let closed = last(beside) {
             report("Not sent. This just closed: \(closed.title).", speak: true, on: bot)
-        } else if now.unread.contains(ref) {
-            report("Not sent. Couldn't check what it waits for: try again in a moment.", speak: true, on: bot)
         } else {
             return false
         }
