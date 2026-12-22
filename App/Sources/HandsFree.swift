@@ -137,6 +137,9 @@ final class HandsFree {
     /// The ask on the display as the person began to talk, else the first in what waits: a spoken answer is for it, not
     /// for one that took its place meanwhile.
     @ObservationIgnored private var heardFor: OpenAsk?
+    /// The sign-in, code or import waiting in each chat as the person began to talk: what they say may be for it, though
+    /// it closes meanwhile.
+    @ObservationIgnored private var secrets: [ProjectRef: Handoff] = [:]
     @ObservationIgnored private var wasLive = false
     /// False once the workspace changed: this loop's late results are dropped.
     @ObservationIgnored private var live = true
@@ -244,6 +247,7 @@ final class HandsFree {
         let onDisplay = glasses.hasDisplay && glasses.status.isConnected ? place : .home
         heardFor = onDisplay.ask ?? currentAsk
         addressee = onDisplay.bot
+        secrets = (workspace?.chats ?? [:]).compactMapValues { $0.handoffs.last?.handoff }
         listening = true
         partial = ""
         outcome = nil
@@ -283,6 +287,8 @@ final class HandsFree {
         }
         let addressee = addressee
         self.addressee = nil
+        let secrets = secrets
+        self.secrets = [:]
         // The ask the person saw as they began, as it is now: `nil` once it no longer waits (or isn't known to).
         let bound = heardFor
         heardFor = nil
@@ -295,8 +301,12 @@ final class HandsFree {
             guard let bot = target(named: name, addressee) else { return }
             model.go(to: bot.ref)
             // While a sign-in, a code or an import waits there, what is said may be the secret itself: it stays here.
-            if let handoff = workspace.chats[bot.ref]?.messages.last(where: { $0.handoff?.isOpen == true })?.handoff {
+            if let handoff = workspace.chats[bot.ref]?.handoffs.last?.handoff {
                 return report("Not sent. Finish this in the fleetd app first: \(handoff.title).", speak: true, on: bot.title)
+            }
+            // The same for one that closed as they spoke.
+            if let handoff = secrets[bot.ref] {
+                return report("Not sent. This just closed: \(handoff.title).", speak: true, on: bot.title)
             }
             // Any message to a lead answers the question it has waiting: so it needs a yes, like any other answer, and
             // an option misheard or said loosely ("run one") can't close the question by accident.

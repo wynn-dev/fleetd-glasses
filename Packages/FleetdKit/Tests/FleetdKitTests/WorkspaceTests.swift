@@ -209,6 +209,31 @@ private func ids() -> () -> String {
         #expect(workspace.openAsks(inventory).isEmpty)
     }
 
+    /// The hub leaves a finished code request or import out of its pages: one this phone still holds goes once what
+    /// waits is read, and one that comes during the read stays.
+    @Test(arguments: [
+        #""item":{"kind":"secret_request","state":"open","secureInput":{"signIn":{"fields":["otp"]}}}"#,
+        #""vaultImport":{"state":"open","items":[]}"#,
+    ]) func aCodeFinishedWhileOfflineIsGone(asked: String) async throws {
+        func request(_ seq: Int) -> String {
+            #"{"messageId":"m\#(seq)","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":\#(seq),"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z",\#(asked)}"#
+        }
+        func page(_ messages: String) -> String {
+            #"{"messages":[\#(messages)],"moreBefore":false,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":1,"leadWorking":false,"needsYou":false}}"#
+        }
+        let workspace = workspace
+        for _ in 0..<2 { hub.answer("chat_history", page(request(1))) }
+        await workspace.open(inventory)
+        #expect(workspace.chats[inventory]?.handoffs.map(\.messageId) == ["m1"])
+        await workspace.close(inventory)
+
+        let new = HubEvent.test(seq: 70, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m2","seq":2,"author":"lead","state":"final","message":\#(request(2))}"#)
+        hub.answer("chat_history", page(""))
+        hub.answer("chat_history", page(""), meanwhile: { await MainActor.run { workspace.apply(.event(new)) } })
+        await workspace.open(inventory)
+        #expect(workspace.chats[inventory]?.handoffs.map(\.messageId) == ["m2"])
+    }
+
     @Test func theHubsCopyOfASendSettlesItEvenAfterItFailed() async throws {
         try await openInventory()
         // The link dropped after the hub took it: the call failed here.

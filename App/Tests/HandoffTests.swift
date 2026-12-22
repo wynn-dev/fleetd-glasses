@@ -44,6 +44,33 @@ import Testing
         #expect(voice.spoken.last?.hasPrefix("Not sent. Finish this in the fleetd app first: ") == true)
     }
 
+    /// The sign-in's browser ends while the code is being said: the request is withdrawn, and the code still goes nowhere.
+    @Test(arguments: asks, ["123456", "Tell inventory 123456"]) func aCodeSaidAsItsRequestClosesGoesNowhere(ask: (fields: String, first: String), said: String) async throws {
+        let hub = FakeHub()
+        let workspace = Workspace(paired: PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme"), hub: hub)
+        workspace.apply(.snapshot(try JSONDecoder().decode(FleetSnapshot.self, from: fixture("snapshot"))))
+        let page = Data(#"{"messages":[\#(message(ask.fields))],"moreBefore":false,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":1,"leadWorking":false,"needsYou":false}}"#.utf8)
+        for _ in 0..<2 { hub.answer("chat_history", page) }
+        await workspace.open(inventory)
+
+        let voice = FakeVoice(said: said, waits: true)
+        let model = AppModel(store: MemoryCredentialStore(), glasses: FakeGlasses(), voice: voice)
+        model.path = [inventory]
+        let handsFree = HandsFree(model: model, workspace: workspace)
+        defer { handsFree.close() }
+        handsFree.talk()
+        for _ in 0..<200 where !voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
+        let closed = message(ask.fields.replacingOccurrences(of: #""state":"open""#, with: #""state":"withdrawn""#))
+        let event = #"{"seq":42,"type":"chat.message","at":"2026-10-28T12:01:00Z","data":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m1","seq":1,"author":"lead","state":"final","message":\#(closed)}}"#
+        workspace.apply(.event(try JSONDecoder().decode(HubEvent.self, from: Data(event.utf8))))
+        #expect(workspace.chats[inventory]?.handoffs.isEmpty == true)
+        handsFree.talk()
+        for _ in 0..<200 where !voice.spoken.contains(where: { $0.hasPrefix("Not sent.") }) && hub.calls("chat_send").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(handsFree.pending == nil)
+        #expect(hub.calls("chat_send").isEmpty)
+        #expect(voice.spoken.last?.hasPrefix("Not sent. This just closed: ") == true)
+    }
+
     @Test(arguments: asks) func theChatShowsItOnlyWhileItIsOpen(fields: String, first: String) throws {
         let workspace = Workspace(paired: PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme"), hub: FakeHub())
         func height(_ fields: String) throws -> CGFloat {

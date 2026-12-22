@@ -225,6 +225,20 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         #expect(seqs(again) == [1, 3])
     }
 
+    /// Its chat isn't on screen as the link comes back, and nothing newer was said in it.
+    @Test func aCodeGivenWhileAwayIsntWaitedForAnyMore() async throws {
+        let workspace = launch()
+        let code = message(2, more: #","item":{"kind":"secret_request","state":"open","secureInput":{"signIn":{"fields":["otp"]}}}"#)
+        for _ in 0..<2 { hub.answer("chat_history", page([message(1), code])) }
+        await workspace.open(bakery)
+        await workspace.close(bakery)
+        #expect(workspace.chats[bakery]?.handoffs.map(\.messageId) == ["m2"])
+        hub.answer("chat_history", page([]))
+        workspace.apply(snapshot(lastSeqs: [bakery: 2]))
+        try await until("it is gone") { workspace.chats[bakery]?.handoffs.isEmpty == true }
+        #expect(seqs(workspace) == [1])
+    }
+
     // MARK: Paging
 
     @Test func dismissingAQuestionFurtherBackSkipsNothing() async throws {

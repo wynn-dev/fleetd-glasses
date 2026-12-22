@@ -78,6 +78,9 @@ public struct ChatLog: Equatable, Sendable {
     /// The questions in it still to answer in words, oldest first.
     public var questionsInWords: [ChatMessage] { OpenAsks.inWords(known) }
 
+    /// The loaded messages with a sign-in, a code or an import that still waits for the fleetd app, oldest first.
+    public var handoffs: [ChatMessage] { messages.filter { $0.handoff?.isOpen == true } }
+
     /// The loaded messages, and what waits behind them.
     public var known: [ChatMessage] {
         let loaded = Set(messages.map(\.messageId))
@@ -267,8 +270,9 @@ public final class Workspace {
             for ref in bots.prefix(Self.keptFresh).map(\.ref) where ref != open {
                 restore(ref)
                 if (chats[ref]?.messages.last?.seq ?? 0) < seen[ref] ?? 0 { await catchUp(ref, seen: seen[ref] ?? 0) }
-                // What it waits on the person for is there when its chat opens, however far back it was asked.
-                if bot(ref)?.chat?.needsYou == true, chats[ref]?.waitingRead != true { await readAsks(ref) }
+                // What it waits on the person for is there when its chat opens, however far back it was asked, and a
+                // sign-in or code finished meanwhile is gone.
+                if (bot(ref)?.chat?.needsYou == true && chats[ref]?.waitingRead != true) || chats[ref]?.handoffs.isEmpty == false { await readAsks(ref) }
             }
         }
     }
@@ -430,20 +434,25 @@ public final class Workspace {
         }
     }
 
-    /// Reads what waits on a person, and again the asks held that don't any more: settled while the link was down.
+    /// Reads what waits on a person, and again the asks, sign-ins, codes and imports held that don't any more: settled
+    /// while the link was down.
     /// Whether it could.
     @discardableResult
     private func readAsks(_ ref: ProjectRef) async -> Bool {
-        let held = Set(openAsks(ref).map(\.messageId))
+        func open() -> Set<String> { Set(openAsks(ref).map(\.messageId) + (chats[ref]?.handoffs ?? []).map(\.messageId)) }
+        let held = open()
         guard let waiting = await readWaiting(ref) else { return false }
         chats[ref]?.waiting = waiting
         chats[ref]?.waitingRead = true
-        let settled = held.subtracting(waiting.map(\.messageId)).intersection(openAsks(ref).map(\.messageId))
+        let settled = held.subtracting(waiting.map(\.messageId)).intersection(open())
         for message in chats[ref]?.messages ?? [] where settled.contains(message.messageId) {
-            guard let now = try? await hub.call("chat_history", ChatHistoryInput(projectRef: ref, after: message.seq - 1, limit: 1), as: ChatHistoryOutput.self) else { continue }
-            now.page.forEach(take)
-            // The workspace doesn't show a settled approval any more.
-            guard !now.messages.contains(where: { $0.messageId == message.messageId }) else { continue }
+            // A sign-in, code or import that is over is never shown again: there is nothing to read.
+            if message.handoff == nil {
+                guard let now = try? await hub.call("chat_history", ChatHistoryInput(projectRef: ref, after: message.seq - 1, limit: 1), as: ChatHistoryOutput.self) else { continue }
+                now.page.forEach(take)
+                // The workspace doesn't show a settled approval any more.
+                guard !now.messages.contains(where: { $0.messageId == message.messageId }) else { continue }
+            }
             chats[ref]?.messages.removeAll { $0.messageId == message.messageId }
             raw[ref]?[message.messageId] = nil
             keepPage(ref)

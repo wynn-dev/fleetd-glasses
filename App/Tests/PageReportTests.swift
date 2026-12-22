@@ -44,8 +44,8 @@ import WebKit
         "<script>document.addEventListener('DOMContentLoaded', () => { document.open(); document.write('<img src=\\'AT/away\\'>'); document.close(); })</script>",
     ]
 
-    private func until(_ done: () async -> Bool) async throws {
-        for _ in 0..<100 { if await done() { return }; try await Task.sleep(for: .milliseconds(50)) }
+    private func until(_ tries: Int = 100, _ done: () async -> Bool) async throws {
+        for _ in 0..<tries { if await done() { return }; try await Task.sleep(for: .milliseconds(50)) }
     }
 
     @Test func aReportOpensOverTheWholeScreen() async throws {
@@ -65,17 +65,14 @@ import WebKit
     }
 
     @Test func aPageLoadsNothing() async throws {
-        let server = try await Server()
-        // Left open, the same page reaches the server.
+        // Left open, the same page reaches its server: one of its own, so nothing late from it counts below.
+        let reached = try await Server()
         let bare = WKWebView()
-        bare.loadHTMLString(Self.loads(from: server.port), baseURL: nil)
-        try await until { server.paths.isSuperset(of: ["/img", "/fetch", "/frame", "/script"]) }
-        #expect(server.paths.isSuperset(of: ["/img", "/fetch", "/frame", "/script"]))
-        bare.stopLoading()
-        bare.loadHTMLString("", baseURL: nil)
-        try await Task.sleep(for: .milliseconds(500))
-        server.forget()
+        bare.loadHTMLString(Self.loads(from: reached.port), baseURL: nil)
+        try await until(300) { reached.paths.isSuperset(of: ["/img", "/fetch", "/frame", "/script"]) }
+        #expect(reached.paths.isSuperset(of: ["/img", "/fetch", "/frame", "/script"]))
 
+        let server = try await Server()
         var opened: [URL] = []
         let lock = PageLock { opened.append($0) }
         let page = lock.view(of: Self.loads(from: server.port))
@@ -170,8 +167,6 @@ private final class Server: @unchecked Sendable {
             listener.start(queue: queue)
         }
     }
-
-    func forget() { queue.sync { asked = []; count = 0 } }
 
     deinit { listener.cancel() }
 }
