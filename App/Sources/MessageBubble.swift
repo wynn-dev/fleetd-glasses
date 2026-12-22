@@ -150,18 +150,22 @@ struct RowCard<Icon: View>: View {
     /// The most lines its title takes. One where the title may still change, so the card keeps its height.
     var titleLines = 2
     @ViewBuilder let icon: Icon
+    @ScaledMetric(relativeTo: .title3) private var tile = 40.0
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        // One line of large text says too little: two, kept free for a title still to come.
+        let roomy = titleLines == 1 && size.isAccessibilitySize
         HStack(spacing: 12) {
             icon
                 .font(.title3)
-                .frame(width: 40, height: 40)
+                .frame(width: max(40, tile), height: max(40, tile))
                 .background(Theme.fill, in: .rect(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.label)
-                    .lineLimit(titleLines)
+                    .lineLimit(roomy ? 2 : titleLines, reservesSpace: roomy)
                     .multilineTextAlignment(.leading)
                 detail
                     .font(.footnote)

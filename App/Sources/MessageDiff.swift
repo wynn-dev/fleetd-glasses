@@ -149,7 +149,7 @@ struct DiffLines: View {
             }
             .font(.caption.monospaced())
             .padding(.vertical, 1.5)
-            .background(line.kind == .add ? DiffInk.added.opacity(0.13) : line.kind == .del ? DiffInk.removed.opacity(0.12) : .clear)
+            .background(line.kind == .add ? DiffInk.added.opacity(0.13) : line.kind == .del ? DiffInk.removed.opacity(0.12) : .clear, in: Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel((line.kind == .add ? "Added: " : line.kind == .del ? "Removed: " : "") + line.text)
         }
