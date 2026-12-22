@@ -62,7 +62,7 @@ measure)
   fi
   for run in 1 2 3; do
     go SIMCTL_CHILD_LAB_HUB=http://127.0.0.1:47914 SIMCTL_CHILD_LAB_BOT=roastery SIMCTL_CHILD_LAB_MEASURE=1 SIMCTL_CHILD_LAB_WAIT=6
-    if [ $SIDE = after ] && [ $run = 3 ]; then sleep 9; P=$(pgrep -f FleetdGlasses.app/FleetdGlasses | head -1); sample "$P" 20 1 -mayDie -file "$OUT/sample.txt" >/dev/null 2>&1; fi
+    if [ $SIDE = after ] && [ $run = 3 ]; then await "LAB shown" 60; sleep 7; P=$(pgrep -f FleetdGlasses.app/FleetdGlasses | head -1); sample "$P" 25 2 -mayDie -file "$OUT/sample.txt" >/dev/null 2>&1; fi
     await "LAB finished" 150
     grep 'LAB' "$LOG" | sed "s/^/$SIDE run $run: /" | tee -a "$OUT/measure.txt"
   done ;;
