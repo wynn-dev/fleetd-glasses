@@ -191,17 +191,6 @@ extension ProposedViewSize {
     func narrowed(by width: CGFloat) -> ProposedViewSize { ProposedViewSize(width: self.width.map { max(0, $0 - width) }, height: nil) }
 }
 
-/// Offers what it holds less room than it has, and is itself only as wide as that: no empty side to touch or lift.
-struct Narrowed: Layout {
-    let by: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { subviews.first?.sizeThatFits(proposal.narrowed(by: by)) ?? .zero }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: proposal.narrowed(by: by))
-    }
-}
-
 /// One under another, each measured once. A stack asks what it holds for its size many times over, and lists in lists
 /// multiply that.
 struct Column: Layout {

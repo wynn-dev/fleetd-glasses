@@ -14,16 +14,22 @@ import SwiftUI
     }()
 
     static func held(_ picture: Picture, in workspace: Workspace) -> UIImage? {
-        cache.object(forKey: picture.attachmentId as NSString)
+        if let ready = cache.object(forKey: picture.attachmentId as NSString) { return ready }
+        // One the phone kept from before, or just sent.
+        guard let image = workspace.heldImage(picture.attachmentId).flatMap(UIImage.init(data:)) else { return nil }
+        return keep(image.preparingForDisplay() ?? image, of: picture)
+    }
+
+    private static func keep(_ image: UIImage, of picture: Picture) -> UIImage {
+        cache.setObject(image, forKey: picture.attachmentId as NSString, cost: Int(image.size.width * image.scale * image.size.height * image.scale) * 4)
+        return image
     }
 
     /// The picture from the workspace, decoded off the main thread; nil when it can't be had.
     static func load(_ picture: Picture, in workspace: Workspace, project: ProjectRef) async -> UIImage? {
         if let held = held(picture, in: workspace) { return held }
         guard let data = await workspace.image(picture.attachmentId, in: project), let image = UIImage(data: data) else { return nil }
-        let ready = await image.byPreparingForDisplay() ?? image
-        cache.setObject(ready, forKey: picture.attachmentId as NSString, cost: Int(ready.size.width * ready.scale * ready.size.height * ready.scale) * 4)
-        return ready
+        return keep(await image.byPreparingForDisplay() ?? image, of: picture)
     }
 
     /// The box a picture keeps from its first frame: its own shape inside the most a chat gives it. One this wide or
