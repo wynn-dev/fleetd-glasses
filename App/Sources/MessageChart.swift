@@ -74,15 +74,19 @@ extension FleetdKit.Chart {
     /// Bars whose labels an axis has no room for (names, not dates) run down the page instead, each under its label.
     var runsDown: Bool {
         guard form == .bar, !stacked, x.count <= 12, series.allSatisfy({ $0.values.allSatisfy { ($0 ?? 0) >= 0 } }) else { return false }
-        return sideways || (ticks().count < x.count && !x.contains { $0.contains(where: \.isNumber) })
+        return sideways || (!labelsFit && longest > 3 && !x.contains { $0.contains(where: \.isNumber) })
     }
+
+    private var longest: Int { x.map(\.count).max() ?? 0 }
+
+    /// Five full weekdays, or seven short ones, are about as much as a phone fits side by side.
+    private var labelsFit: Bool { x.count * (longest + 3) <= 60 }
 
     /// The labels an axis has room for, evenly apart, the first always one of them.
     func ticks(most: Int = 5) -> [Int] {
-        guard x.count > most else { return Array(x.indices) }
+        guard !labelsFit else { return Array(x.indices) }
         // Long labels need more room each.
-        let longest = x.map(\.count).max() ?? 0
-        let count = longest > 9 ? 3 : longest > 6 ? 4 : most
+        let count = longest > 24 ? 1 : longest > 15 ? 2 : longest > 9 ? 3 : longest > 6 ? 4 : most
         let step = Int((Double(x.count) / Double(count)).rounded(.up))
         return Array(stride(from: 0, to: x.count, by: step))
     }
