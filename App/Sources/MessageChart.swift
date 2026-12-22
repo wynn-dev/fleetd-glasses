@@ -3,10 +3,20 @@ import FleetdKit
 import SwiftUI
 
 /// A chart card: its title, what its marks are, and the marks. A tap reads a point's numbers where the unit stands.
+/// Lab only.
+enum LabVariant {
+    nonisolated(unsafe) static var on: Set<String> = Set((ProcessInfo.processInfo.environment["LAB_VARIANT"] ?? "").split(separator: ",").map(String.init))
+    static func has(_ w: String) -> Bool { on.contains(w) }
+}
+extension View {
+    @ViewBuilder func lab<V: View>(unless w: String, _ make: (Self) -> V) -> some View { if LabVariant.has(w) { self } else { make(self) } }
+}
+
 struct ChartCard: View {
     let chart: FleetdKit.Chart
     @State private var picked: Int?
     @State private var numbers = false
+    @State private var drawn = !LabVariant.has("later")
     @ScaledMetric(relativeTo: .caption2) private var scale = 1.0
 
     var body: some View {
@@ -22,8 +32,11 @@ struct ChartCard: View {
             if chart.runsDown(at: scale) {
                 ChartRows(chart: chart)
             } else {
-                ChartPlot(chart: chart, ticks: chart.ticks(at: scale), picked: $picked)
-                    .frame(height: 190)
+                Group {
+                    if drawn, !LabVariant.has("noplot") { ChartPlot(chart: chart, ticks: chart.ticks(at: scale), picked: $picked) } else { Color.clear }
+                }
+                .frame(height: 190)
+                .onAppear { if !drawn { Task { drawn = true } } }
             }
             if chart.series.count > 1 { ChartLegend(chart: chart, picked: picked) }
         }
@@ -105,6 +118,23 @@ enum ChartPalette {
     static func color(_ series: Int) -> Color { series < colors.count ? colors[series] : Theme.tertiary }
 }
 
+private struct LabScale: ViewModifier {
+    let chart: FleetdKit.Chart
+    static func step(_ c: FleetdKit.Chart) -> Double {
+        let v = c.series.flatMap(\.values).compactMap(\.self); let top = max(v.max() ?? 1, 0.0001), low = c.form == .line ? (v.min() ?? 0) : 0
+        let raw = (top - low) / 4, p = pow(10, floor(log10(max(raw, 1e-9)))), n = raw / p
+        return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p
+    }
+    func body(content: Content) -> some View {
+        if LabVariant.has("fixed") {
+            let v = chart.series.flatMap(\.values).compactMap(\.self), s = Self.step(chart), low = chart.form == .line ? floor((v.min() ?? 0) / s) * s : 0
+            content.chartYScale(domain: low...max(low + s, ceil((v.max() ?? 1) / s) * s))
+        } else {
+            content.chartYScale(domain: .automatic(includesZero: chart.form != .line))
+        }
+    }
+}
+
 private struct ChartPlot: View {
     let chart: FleetdKit.Chart
     let ticks: [Int]
@@ -162,7 +192,8 @@ private struct ChartPlot: View {
         }
         .chartLegend(.hidden)
         .chartXScale(domain: domain)
-        .chartYScale(domain: .automatic(includesZero: chart.form != .line))
+        .modifier(LabScale(chart: chart))
+        .lab(unless: "nox") { v in v
         .chartXAxis {
             AxisMarks(values: ticks.map(Double.init)) { value in
                 // Plain words: a view in each label costs more than all the marks.
@@ -171,14 +202,18 @@ private struct ChartPlot: View {
                     .foregroundStyle(Theme.secondary)
             }
         }
+        }
+        .lab(unless: "noy") { v in v
         .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
+            AxisMarks(position: .trailing, values: LabVariant.has("fixed") ? .stride(by: LabScale.step(chart)) : .automatic(desiredCount: 4)) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.separator)
                 AxisValueLabel(value.as(Double.self).map { $0.formatted(.number.notation(.compactName).locale(Locale(identifier: "en_US"))) } ?? "")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(Theme.secondary)
             }
         }
+        }
+        .lab(unless: "nooverlay") { v in v
         .chartOverlay { proxy in
             GeometryReader { space in
                 Color.clear
@@ -186,21 +221,29 @@ private struct ChartPlot: View {
                     .onTapGesture { at in pick(at, proxy, space) }
             }
         }
+        }
+        .lab(unless: "noextra") { v in v
         .sensoryFeedback(.selection, trigger: picked)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
+        }
     }
 
-    private func bar(_ mark: Mark) -> some ChartContent {
+    @ChartContentBuilder private func bar(_ mark: Mark) -> some ChartContent {
         // Side by side in their label's room, 2 points apart, none over 24 wide.
         let groups = chart.stacked ? 1 : chart.series.count
         let room = (MessageLayout.width - 70) / CGFloat(chart.x.count)
         let width = max(1.5, min(24, (room * 0.72 - CGFloat(groups - 1) * 2) / CGFloat(groups)))
         let shift = chart.stacked ? 0 : (CGFloat(mark.series) - CGFloat(groups - 1) / 2) * (width + 2)
         let round = min(4, width / 2)
-        return BarMark(x: .value("", Double(mark.x)), y: .value("", mark.value), width: .fixed(width), stacking: chart.stacked ? .standard : .unstacked)
+        if LabVariant.has("noclip") {
+            BarMark(x: .value("", Double(mark.x)), y: .value("", mark.value), width: .fixed(width), stacking: chart.stacked ? .standard : .unstacked)
+                .offset(x: shift)
+        } else {
+        BarMark(x: .value("", Double(mark.x)), y: .value("", mark.value), width: .fixed(width), stacking: chart.stacked ? .standard : .unstacked)
             .offset(x: shift)
             .clipShape(UnevenRoundedRectangle(cornerRadii: mark.value < 0 ? .init(bottomLeading: round, bottomTrailing: round) : .init(topLeading: round, topTrailing: round), style: .continuous))
+        }
     }
 
     /// A number with none beside it draws no line: it needs a point.

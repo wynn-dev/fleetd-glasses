@@ -129,7 +129,10 @@ struct Lab: ViewModifier {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.windows.first }).first else { return }
         var groups: [String: [(ChatMessage, Bubble)]] = [:]
         for m in workspace.chats[ref]?.messages ?? [] { for b in m.bubbles { groups[(m.author == "human" ? "mine " : "") + kind(b), default: []].append((m, b)) } }
-        for (name, all) in groups.sorted(by: { $0.key < $1.key }) {
+        let sets = ["", "noplot", "nox", "noy", "nox,noy", "nooverlay", "noextra", "noclip", "fixed", "nox,noy,nooverlay,noextra,noclip,fixed", ""]
+        for round in 1...2 { for set in sets {
+        LabVariant.on = Set(set.split(separator: ",").map(String.init))
+        for (name, all) in groups.sorted(by: { $0.key < $1.key }) where name.contains("chart") && !name.contains("rows") {
             var times: [Double] = []
             for (m, b) in all.prefix(20) {
                 let t = CACurrentMediaTime()
@@ -144,8 +147,9 @@ struct Lab: ViewModifier {
                 try? await Task.sleep(for: .milliseconds(15))
             }
             let s = times.dropFirst().sorted()
-            labLog(String(format: "LAB bench %@: n %d, first %.1f, median %.1f, max %.1f ms", name as NSString, times.count, times[0], s.isEmpty ? 0 : s[s.count / 2], s.last ?? 0))
+            labLog(String(format: "LAB bench %d [%@] %@: n %d, first %.1f, median %.1f, max %.1f ms", round, set as NSString, name as NSString, times.count, times[0], s.isEmpty ? 0 : s[s.count / 2], s.last ?? 0))
         }
+        } }
         #endif
     }
 }

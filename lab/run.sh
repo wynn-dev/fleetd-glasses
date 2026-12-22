@@ -59,8 +59,8 @@ bench)
   go SIMCTL_CHILD_LAB_HUB=http://127.0.0.1:47914 SIMCTL_CHILD_LAB_BOT=roastery SIMCTL_CHILD_LAB_BENCH=1 SIMCTL_CHILD_LAB_WAIT=6
   await "LAB finished" 200; grep bench "$LOG" | tee "$OUT/bench.txt" ;;
 measure)
-  go SIMCTL_CHILD_LAB_HUB=http://127.0.0.1:47914 SIMCTL_CHILD_LAB_BOT=roastery SIMCTL_CHILD_LAB_MEASURE=1 SIMCTL_CHILD_LAB_WAIT=6
+  go SIMCTL_CHILD_LAB_HUB=http://127.0.0.1:47914 SIMCTL_CHILD_LAB_BOT=roastery SIMCTL_CHILD_LAB_MEASURE=1 SIMCTL_CHILD_LAB_WAIT=6 SIMCTL_CHILD_LAB_VARIANT=${VARIANT:-}
   await "LAB finished" 150
-  grep -E 'pass|memory' "$LOG" | sed "s/^/$SIDE run ${RUN:-1}: /" | tee -a "$OUT/measure.txt" ;;
+  grep -E 'pass|memory' "$LOG" | sed "s/^/$SIDE ${VARIANT:-} run ${RUN:-1}: /" | tee -a "$OUT/measure.txt" ;;
 esac
 tail -3 /tmp/hub.log

@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [stream, measure-1, measure-2, tests-1, tests-2]
+        what: [bench, measure-1, measure-2, tests-main, tests-fixed]
     runs-on: macos-26
     timeout-minutes: 75
     steps:
@@ -21,22 +21,22 @@ jobs:
           xcodegen --version; bun --version
           git worktree add -q /tmp/before be9a155
           case ${{ matrix.what }} in
-            stream) lab/run.sh after "$PWD" stream ;;
+            bench) lab/run.sh after "$PWD" bench ;;
             measure-*)
               git worktree add -q /tmp/thread 583ea70
               for r in 1 2 3; do
-                RUN=$r lab/run.sh before /tmp/before measure
                 RUN=$r lab/run.sh thread /tmp/thread measure
                 RUN=$r lab/run.sh after "$PWD" measure
-              done
-              lab/run.sh after "$PWD" bench ;;
+                RUN=$r VARIANT=later lab/run.sh after "$PWD" measure
+                RUN=$r VARIANT=fixed,nooverlay,noclip lab/run.sh after "$PWD" measure
+              done ;;
             tests-*)
-              mkdir -p lab/out; xcodegen generate -q
+              mkdir -p lab/out; OUT=$PWD/lab/out; [ ${{ matrix.what }} = tests-main ] && { git worktree add -q /tmp/main 583ea70; cd /tmp/main; }; xcodegen generate -q
               U=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d, reverse=True) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")))')
-              for r in 1 2 3 4 5 6; do
+              for r in 1 2 3 4 5 6 7 8 9 10; do
                 xcodebuild test -project FleetdGlasses.xcodeproj -scheme FleetdGlasses -destination "id=$U" -derivedDataPath /tmp/dd-t CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= > /tmp/t.log 2>&1 || true
-                echo "== round $r"; grep -E "recorded an issue|Test run with|error:|Restarting|crash" /tmp/t.log | cut -c1-600
-              done | tee lab/out/tests.txt ;;
+                echo "== round $r"; grep -E "recorded an issue|Test run with|error: |Restarting" /tmp/t.log | grep -v claims | cut -c1-600
+              done | tee "$OUT/tests.txt" ;;
           esac
       - if: always()
         uses: actions/upload-artifact@v4
