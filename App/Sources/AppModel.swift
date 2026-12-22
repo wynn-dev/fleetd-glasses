@@ -50,8 +50,9 @@ final class AppModel {
     /// glasses; anything else is ignored.
     func open(_ url: URL) {
         if url.scheme == "fleetdglasses" {
-            #if DEBUG
-            // `fleetdglasses://say?text=…`: an utterance as if heard, for a simulator with no microphone.
+            #if targetEnvironment(simulator)
+            // `fleetdglasses://say?text=…`: an utterance as if heard, for a simulator with no microphone. Never on an
+            // iPhone, where any app or page could open it and speak for the wearer.
             if url.host() == "say", let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "text" })?.value {
                 handsFree.simulate(text)
                 return
@@ -94,6 +95,7 @@ final class AppModel {
             }
             pairing = .idle
             workspace?.disconnect()
+            handsFree.reset()
             path = []
             connect(paired)
         }
@@ -103,6 +105,7 @@ final class AppModel {
     func unpair() {
         workspace?.disconnect()
         workspace = nil
+        handsFree.reset()
         path = []
         store.clear()
         pairing = .idle

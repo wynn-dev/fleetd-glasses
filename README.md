@@ -26,7 +26,7 @@ the glasses (or Confirm, or "yes"), so a misheard word never approves anything. 
 The first time, tap the glasses chip: it walks through Meta AI's developer mode and connecting. On a simulator the app
 uses Meta's mock Ray-Ban Display instead; in a debug build the chip's sheet has a Developer section to switch to it on
 an iPhone, press the mock display's buttons, and say a line without a microphone
-(`xcrun simctl openurl booted "fleetdglasses://say?text=tell%20inventory%20hello"` does the same).
+(on a simulator, `xcrun simctl openurl booted "fleetdglasses://say?text=tell%20inventory%20hello"` does the same).
 
 ![Talking to inventory, answering QA's ask and sending a photo, on the simulator with Meta's mock glasses](docs/hands-free.jpg)
 

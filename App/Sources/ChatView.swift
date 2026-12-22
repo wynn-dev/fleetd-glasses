@@ -113,6 +113,7 @@ struct ChatView: View {
             await workspace.open(ref)
             model.handsFree.entered(ref)
         }
+        .onChange(of: allAsks.map(\.id)) { model.handsFree.asksChanged() }
         .onDisappear { Task { await workspace.close(ref) } }
         .sensoryFeedback(.success, trigger: answered)
         .alert("Couldn't answer", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }), presenting: failure) { _ in
