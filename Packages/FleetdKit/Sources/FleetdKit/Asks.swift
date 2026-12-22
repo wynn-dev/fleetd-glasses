@@ -115,10 +115,14 @@ extension ChatMessage {
         return Set(parts.indices.filter { parts[$0].block == nil && parts[$0].reply != "info" && (parts[$0].reply == "ask" || asks(words(of: parts[$0]))) })
     }
 
-    /// What it says, as bubbles: words, ask cards and pictures, in order. While it streams, or without parts, its text
-    /// is one bubble.
+    /// What it says, as bubbles: words, cards and pictures, in order. While it streams, or without parts, its text is
+    /// one bubble. Pictures in a row are one bubble.
     public var bubbles: [Bubble] {
         var out: [Bubble] = []
+        func add(_ picture: Picture, part: Int?) {
+            if case .image(let before, let first)? = out.last { out[out.count - 1] = .image(before + [picture], part: first) } else { out.append(.image([picture], part: part)) }
+        }
+        var shown: Set<String> = []
         if let parts, !parts.isEmpty, isFinal {
             for (index, part) in parts.enumerated() {
                 switch part.block {
@@ -127,18 +131,21 @@ extension ChatMessage {
                     if !words.isEmpty { out.append(.words(words, part: index)) }
                 case .ask(let question, let options)?:
                     out.append(.ask(question: question, options: options, part: index, dismissed: part.dismissed == true))
-                case .image(let id)?:
-                    out.append(.image(attachmentId: id))
-                case .other(let kind)?:
-                    out.append(.unshown(kind: kind))
+                case .image(let picture)?:
+                    shown.insert(picture.attachmentId)
+                    add(picture, part: index)
+                case .card(let card)?:
+                    if case .file(let file) = card { shown.insert(file.attachmentId) }
+                    if case .clip(let clip) = card { shown.insert(clip.attachmentId) }
+                    out.append(.card(card, part: index))
                 }
             }
         } else {
-            let words = isFinal ? text : Self.unmarked(text)
-            if !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.words(words.trimmingCharacters(in: .whitespacesAndNewlines), part: 0)) }
+            let words = (isFinal ? text : Self.unmarked(text)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty { out.append(.words(words, part: 0)) }
         }
-        for attachment in attachments ?? [] {
-            out.append(attachment.isImage ? .image(attachmentId: attachment.attachmentId) : .file(attachment))
+        for attachment in attachments ?? [] where !shown.contains(attachment.attachmentId) {
+            if attachment.isImage { add(Picture(attachment), part: nil) } else { out.append(.file(attachment)) }
         }
         return out
     }
@@ -149,12 +156,21 @@ extension ChatMessage {
     }
 }
 
-/// One bubble of a message.
+/// One bubble of a message. `part` is its index in the message's `parts`, which a reply names.
 public enum Bubble: Equatable, Sendable {
     case words(String, part: Int)
     case ask(question: String, options: [String], part: Int, dismissed: Bool)
-    case image(attachmentId: String)
+    /// One picture, or several in a row. No part for ones attached after the words.
+    case image([Picture], part: Int?)
+    /// A file attached after the words.
     case file(AttachmentRef)
-    /// A card this app doesn't draw (a chart, a diff): the desktop shows it.
-    case unshown(kind: String)
+    case card(Card, part: Int)
+
+    public var part: Int? {
+        switch self {
+        case .words(_, let part), .ask(_, _, let part, _), .card(_, let part): part
+        case .image(_, let part): part
+        case .file: nil
+        }
+    }
 }

@@ -101,7 +101,7 @@ enum Screens {
             case .ask(let question, _, _, _): [question]
             case .image: ["Picture on your phone"]
             case .file(let file): ["\(file.name) on your phone"]
-            case .unshown(let kind): ["\(kind.replacingOccurrences(of: "_", with: " ").capitalized) on your computer"]
+            case .card(let card, _): ["\(card.summary) on your phone"]
             }
         }
     }

@@ -50,7 +50,7 @@ func history() throws -> ChatHistoryOutput {
     }
 
     @Test func keepsBlocksItDoesntDrawByName() throws {
-        #expect(try history().messages[3].parts?[1].block == .other(kind: "chart"))
+        #expect(try history().messages[3].parts?[1].block == .card(.other(kind: "chart", words: [])))
     }
 
     @Test func readsAnApproval() throws {
@@ -72,7 +72,7 @@ func history() throws -> ChatHistoryOutput {
     }
 
     @Test func showsAttachmentsAfterTheWords() throws {
-        #expect(try history().messages[1].bubbles == [.words("Here's the shelf", part: 0), .image(attachmentId: "att1")])
+        #expect(try history().messages[1].bubbles == [.words("Here's the shelf", part: 0), .image([Picture(attachmentId: "att1", name: "Photo.jpg", mime: "image/jpeg", bytes: 48211, width: 1200, height: 900)], part: nil)])
     }
 
     @Test func dropsTheAnswerMarksFromStreamedWords() {
