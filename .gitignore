@@ -10,5 +10,3 @@ build/
 xcuserdata/
 .DS_Store
 .shots/
-# XcodeGen downloaded on the agents' Mac.
-tools/
