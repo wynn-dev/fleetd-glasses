@@ -750,6 +750,9 @@ public final class Workspace {
         return nil
     }
 
+    /// What cards read when they are drawn or opened: pull requests, agents' work, files, reports, previews.
+    @ObservationIgnored public private(set) lazy var cards = CardReads(hub: hub)
+
     /// A picture of the chat, shrunk to `maxSide` pixels a side.
     public func image(_ attachmentId: String, in ref: ProjectRef, maxSide: Int = imageSide) async -> Data? {
         if let data = heldImage(attachmentId, maxSide: maxSide) { return data }
