@@ -32,6 +32,7 @@ struct Lab: ViewModifier {
                 }
             }
             labLog("LAB shown")
+            if env["LAB_BENCH"] != nil, let w = model.workspace { await Bench.run(w, ProjectRef(machineId: "studio", projectId: bot)); labLog("LAB finished") }
             if env["LAB_MEASURE"] != nil { await Meter().run(scroll) }
         }
     }
@@ -90,5 +91,48 @@ struct Lab: ViewModifier {
         travelled += step
         scroll.contentOffset.y = y
         if (up && y <= top) || (!up && y >= bottom) || travelled > 90_000 { link.invalidate(); done?.resume(); done = nil }
+    }
+}
+
+/// What each kind of bubble costs to make, lay out and draw for the first time in this launch and after.
+@MainActor enum Bench {
+    static func kind(_ b: Bubble) -> String {
+        switch b {
+        case .words(let w, _): w.contains("```") ? "code" : w.contains("|--") ? "markdown table" : w.contains("## ") ? "prose, long" : "prose"
+        case .ask: "ask"
+        case .image: "image"
+        case .file: "file"
+        case .card(let c, _):
+            switch c {
+            case .chart(let c): "chart \(c.form)\(c.runsDown() ? " rows" : "")"
+            case .table: "table card"
+            default: String("\(c)".prefix { $0 != "(" })
+            }
+        }
+    }
+
+    static func run(_ workspace: Workspace, _ ref: ProjectRef) async {
+        #if LAB_AFTER
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.windows.first }).first else { return }
+        var groups: [String: [(ChatMessage, Bubble)]] = [:]
+        for m in workspace.chats[ref]?.messages ?? [] { for b in m.bubbles { groups[(m.author == "human" ? "mine " : "") + kind(b), default: []].append((m, b)) } }
+        for (name, all) in groups.sorted(by: { $0.key < $1.key }) {
+            var times: [Double] = []
+            for (m, b) in all.prefix(20) {
+                let t = CACurrentMediaTime()
+                let host = UIHostingController(rootView: MessageBubble(message: m, bubble: b, workspace: workspace, open: [:], answers: [:]))
+                let size = host.sizeThatFits(in: CGSize(width: 374, height: 10_000))
+                host.view.frame = CGRect(origin: CGPoint(x: 14, y: 100), size: size)
+                window.addSubview(host.view)
+                host.view.layoutIfNeeded()
+                CATransaction.flush()
+                times.append((CACurrentMediaTime() - t) * 1000)
+                host.view.removeFromSuperview()
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+            let s = times.dropFirst().sorted()
+            labLog(String(format: "LAB bench %@: n %d, first %.1f, median %.1f, max %.1f ms", name as NSString, times.count, times[0], s.isEmpty ? 0 : s[s.count / 2], s.last ?? 0))
+        }
+        #endif
     }
 }

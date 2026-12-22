@@ -1,7 +1,7 @@
 #!/bin/bash
 # run.sh <side> <folder> <shots|measure|big>
 set -u
-SIDE=$1; DIR=$2; WHAT=$3; HERE=$(cd "$(dirname "$0")" && pwd); OUT=$HERE/out; mkdir -p "$OUT"
+SIDE=$1; DIR=$2; WHAT=$3; HERE=$(cd "$(dirname "$0")" && pwd); OUT=$HERE/out; mkdir -p "$OUT"; [ "$SIDE" = after ] && FLAGS="SWIFT_ACTIVE_COMPILATION_CONDITIONS=LAB_AFTER"
 cd "$DIR"
 if [ ! -d "/tmp/dd-$SIDE" ]; then
   cp "$HERE/Lab.swift.txt" App/Sources/Lab.swift
@@ -9,7 +9,7 @@ if [ ! -d "/tmp/dd-$SIDE" ]; then
   if [ "$SIDE" = after ]; then cp "$HERE/LabSheets.swift.txt" App/Sources/LabSheets.swift; MOD="$MOD.modifier(LabSheets(model: model))"; fi
   sed -i '' "s/                .environment(model)\$/                .environment(model)$MOD/" App/Sources/FleetdGlassesApp.swift
   xcodegen generate -q
-  xcodebuild build -project FleetdGlasses.xcodeproj -scheme FleetdGlasses -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath "/tmp/dd-$SIDE" ARCHS=arm64 CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= -quiet 2>&1 | grep -E 'error:'
+  xcodebuild build -project FleetdGlasses.xcodeproj -scheme FleetdGlasses -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath "/tmp/dd-$SIDE" ARCHS=arm64 ${FLAGS:-} CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= -quiet 2>&1 | grep -E 'error:'
 fi
 APP=/tmp/dd-$SIDE/Build/Products/Release-iphonesimulator/FleetdGlasses.app
 [ -d "$APP" ] || { echo "no app"; exit 1; }
@@ -56,8 +56,13 @@ stream)
   curl -s "http://127.0.0.1:47913/ctl/stream?b=atlas&rate=60" --get --data-urlencode "text@$HERE/stream.md" >/dev/null; sleep 22
   kill -INT $V; wait $V ;;
 measure)
+  if [ $SIDE = after ]; then
+    go SIMCTL_CHILD_LAB_HUB=http://127.0.0.1:47914 SIMCTL_CHILD_LAB_BOT=roastery SIMCTL_CHILD_LAB_BENCH=1 SIMCTL_CHILD_LAB_WAIT=6
+    await "LAB finished" 200; grep bench "$LOG" | tee "$OUT/bench.txt"
+  fi
   for run in 1 2 3; do
     go SIMCTL_CHILD_LAB_HUB=http://127.0.0.1:47914 SIMCTL_CHILD_LAB_BOT=roastery SIMCTL_CHILD_LAB_MEASURE=1 SIMCTL_CHILD_LAB_WAIT=6
+    if [ $SIDE = after ] && [ $run = 3 ]; then sleep 9; P=$(pgrep -f FleetdGlasses.app/FleetdGlasses | head -1); sample "$P" 20 1 -mayDie -file "$OUT/sample.txt" >/dev/null 2>&1; fi
     await "LAB finished" 150
     grep 'LAB' "$LOG" | sed "s/^/$SIDE run $run: /" | tee -a "$OUT/measure.txt"
   done ;;
