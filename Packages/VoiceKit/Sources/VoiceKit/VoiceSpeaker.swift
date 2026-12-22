@@ -65,6 +65,12 @@ public final class VoiceSpeaker {
         return true
     }
 
+    /// Stops and forgets the last reply too: it was another workspace's, so "repeat" has nothing to say.
+    public func forget() {
+        interrupt()
+        lastReply = nil
+    }
+
     /// The person barged in: stops mid-word and drops everything queued.
     public func interrupt() {
         queue = []

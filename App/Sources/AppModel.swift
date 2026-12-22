@@ -1,5 +1,6 @@
 import FleetdKit
 import Foundation
+import MediaPlayer
 import Observation
 import UIKit
 
@@ -23,8 +24,9 @@ final class AppModel {
     /// The bots list's navigation: the chat on screen, when one is.
     var path: [ProjectRef] = []
 
-    /// The hands-free loop: what is said, what the leads say back, confirmations on the glasses.
-    @ObservationIgnored private(set) var handsFree: HandsFree!
+    /// The hands-free loop of the paired workspace: what is said, what the leads say back, confirmations on the
+    /// glasses. A new one for each workspace.
+    private(set) var handsFree: HandsFree!
 
     @ObservationIgnored private let store: CredentialStore
     @ObservationIgnored private let pairer: Pairing
@@ -34,7 +36,12 @@ final class AppModel {
         self.glasses = glasses
         self.voice = voice
         self.pairer = pairer
-        handsFree = HandsFree(model: self)
+        handsFree = HandsFree(model: self, workspace: nil)
+        // A headset's (or the glasses') play/pause button is push-to-talk too.
+        MPRemoteCommandCenter.shared().togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.handsFree.talk() }
+            return .success
+        }
         if let paired = store.load() { connect(paired) }
     }
 
@@ -95,7 +102,6 @@ final class AppModel {
             }
             pairing = .idle
             workspace?.disconnect()
-            handsFree.reset()
             path = []
             connect(paired)
         }
@@ -105,7 +111,8 @@ final class AppModel {
     func unpair() {
         workspace?.disconnect()
         workspace = nil
-        handsFree.reset()
+        handsFree.close()
+        handsFree = HandsFree(model: self, workspace: nil)
         path = []
         store.clear()
         pairing = .idle
@@ -118,6 +125,8 @@ final class AppModel {
         let workspace = Workspace.connect(paired)
         workspace.onLeadMessage = { [weak self] bot, message in self?.handsFree.announce(message, from: bot) }
         self.workspace = workspace
+        handsFree.close()
+        handsFree = HandsFree(model: self, workspace: workspace)
     }
 
     /// The name the workspace lists this device under.

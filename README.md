@@ -28,7 +28,7 @@ uses Meta's mock Ray-Ban Display instead; in a debug build the chip's sheet has 
 an iPhone, press the mock display's buttons, and say a line without a microphone
 (on a simulator, `xcrun simctl openurl booted "fleetdglasses://say?text=tell%20inventory%20hello"` does the same).
 
-![Talking to inventory, answering QA's ask and sending a photo, on the simulator with Meta's mock glasses](docs/hands-free.jpg)
+![Talking to inventory, a reply held while a photo waits, answering QA's ask and sending a photo, on the simulator with Meta's mock glasses](docs/hands-free.jpg)
 
 ## Build
 

@@ -66,6 +66,17 @@ import Testing
         #expect(speaker.lastReply == "The build is green.")
     }
 
+    @Test func forgettingDropsTheLastReplyForGood() {
+        let speaker = VoiceSpeaker(voice: voice)
+        speaker.speak("Workspace A's reply")
+        speaker.forget()
+        // A reply with nothing to say doesn't bring the old one back.
+        speaker.speak("👍")
+        #expect(speaker.lastReply == nil)
+        #expect(!speaker.repeatLast())
+        #expect(voice.said == ["Workspace A's reply."])
+    }
+
     @Test func aReplyWithNothingToSayIsSkipped() {
         let speaker = VoiceSpeaker(voice: voice)
         speaker.speak("")

@@ -1,6 +1,5 @@
 import FleetdKit
 import Foundation
-import MediaPlayer
 import Observation
 import VoiceKit
 
@@ -10,6 +9,9 @@ import VoiceKit
 ///
 /// Plain messages go at once. Anything that answers an ask, and any photo, waits for one confirmation on the glasses
 /// (a pinch) or the phone first, so a word the recognizer got wrong can't approve a deploy or send a picture.
+///
+/// One per paired workspace: everything heard, held, waiting or shown belongs to it. Pairing another or unpairing
+/// closes it and starts a new one; whatever of a closed one finishes later (a photo, a send, a transcript) drops itself.
 @MainActor @Observable
 final class HandsFree {
     /// Something waiting for the person's yes before it goes.
@@ -44,24 +46,40 @@ final class HandsFree {
     /// The ask on the display now, which "option two" or a pinch answers.
     @ObservationIgnored private var presented: OpenAsk?
     @ObservationIgnored private var outcomeClear: Task<Void, Never>?
-    /// Leads' messages that came while the person talked or decided: said and shown once they're done.
-    @ObservationIgnored private var held: [(ChatMessage, Bot)] = []
-    /// Bumped when the workspace changes: a photo or a transcript from before then is dropped.
-    @ObservationIgnored private var session = 0
+    /// Leads' messages that came while the person talked or decided, by bot and id: once they're done, each is read
+    /// again as it is then, and only what still waits on them is said and shown.
+    @ObservationIgnored private var held: [(ref: ProjectRef, messageId: String)] = []
+    /// False once the workspace changed: this loop's late results are dropped.
+    @ObservationIgnored private var live = true
 
-    init(model: AppModel) {
+    /// The workspace this loop belongs to, `nil` while unpaired.
+    private let workspace: Workspace?
+
+    init(model: AppModel, workspace: Workspace?) {
         self.model = model
+        self.workspace = workspace
         model.glasses.onInput = { [weak self] input in self?.input(input) }
-        // A headset's (or the glasses') play/pause button is push-to-talk too.
-        MPRemoteCommandCenter.shared().togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.talk() }
-            return .success
-        }
+    }
+
+    /// The workspace changed: nothing heard, shown, held or waiting goes on, and the old one's last reply is forgotten.
+    func close() {
+        live = false
+        listener?.cancel()
+        if listening { voice.stopListening() }
+        listening = false
+        listener = nil
+        partial = ""
+        pending = nil
+        presented = nil
+        held = []
+        outcomeClear?.cancel()
+        outcome = nil
+        voice.forget()
+        glasses.show(GlassesCard(title: "fleetd", body: "Pinch to talk"))
     }
 
     private var glasses: GlassesLink { model.glasses }
     private var voice: VoiceLink { model.voice }
-    private var workspace: Workspace? { model.workspace }
     private var bots: [Bot] { workspace?.bots ?? [] }
     /// The bot spoken to without a name: the chat on screen.
     private var current: Bot? { model.activeBot.flatMap { workspace?.bot($0) } }
@@ -80,11 +98,11 @@ final class HandsFree {
         listener = Task {
             do {
                 let said = try await voice.listen(hints: bots.map(\.title)) { words in self.hearing(words) }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, live else { return }
                 end()
                 if let said { await heard(said) } else { restoreDisplay() }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, live else { return }
                 end()
                 restoreDisplay()
                 report(error.localizedDescription, speak: true)
@@ -101,21 +119,6 @@ final class HandsFree {
         end()
         restoreDisplay()
         release()
-    }
-
-    /// The workspace changed (paired with another, or unpaired): nothing heard, shown or waiting from the old one goes
-    /// to the new one.
-    func reset() {
-        session += 1
-        listener?.cancel()
-        if listening { voice.stopListening() }
-        end()
-        voice.forget()
-        pending = nil
-        presented = nil
-        held = []
-        outcome = nil
-        glasses.show(GlassesCard(title: "fleetd", body: "Pinch to talk"))
     }
 
     /// Plays an utterance as if it were heard, word by word: the simulator has no microphone to speak into.
@@ -135,6 +138,7 @@ final class HandsFree {
             } catch {
                 return  // Cancelled: nothing was said.
             }
+            guard live else { return }
             end()
             await heard(said)
             release()
@@ -184,7 +188,9 @@ final class HandsFree {
         case .send(let text, let name):
             guard let bot = target(named: name) else { return }
             model.go(to: bot.ref)
-            if let failed = await workspace.send(text, to: bot.ref) {
+            let failed = await workspace.send(text, to: bot.ref)
+            guard live else { return }
+            if let failed {
                 report(failed, speak: true)
             } else {
                 note("Sent to \(bot.title)")
@@ -195,7 +201,9 @@ final class HandsFree {
             model.go(to: bot.ref)
             note("Talking to \(bot.title)")
             voice.say("Talking to \(bot.title).")
-            if let open = await openAsk(in: bot.ref) { present(open, from: bot, speak: true) } else { entered(bot.ref) }
+            let open = await openAsk(in: bot.ref)
+            guard live else { return }
+            if let open { present(open, from: bot, speak: true) } else { entered(bot.ref) }
         case .answer(let answer):
             guard let ask else { return restoreDisplay() }
             choose(answer, for: ask)
@@ -318,16 +326,19 @@ final class HandsFree {
             return report("Connect your glasses to take a picture.", speak: true)
         }
         busy = true
-        defer { busy = false }
-        let session = session
+        // Whatever comes of it, what was held while the camera worked is released.
+        defer {
+            busy = false
+            release()
+        }
         glasses.show(GlassesCard(title: "Camera", body: "Taking a picture…"))
         do {
             let photo = try await glasses.capturePhoto()
-            guard session == self.session else { return }
+            guard live else { return }
             guard let photo else { return restoreDisplay() }
             requestConfirmation(Confirmation(question: "Send to \(bot.title)?", detail: caption ?? "No caption", image: photo, action: .photo(photo, caption: caption ?? "", to: bot.ref), bot: bot.title))
         } catch {
-            guard session == self.session else { return }
+            guard live else { return }
             restoreDisplay()
             report(error.localizedDescription, speak: true)
         }
@@ -366,18 +377,22 @@ final class HandsFree {
             glasses.show(GlassesCard(title: confirmation.bot, body: "Sending “\(option)”…"))
             do {
                 try await workspace.answer(ask, with: option)
+                guard live else { return }
                 presented = nil
                 let done = option == "Approve" ? "Approved" : option == "Deny" ? "Denied" : "Answered “\(option)”"
                 note("\(done) on \(confirmation.bot)")
                 glasses.show(GlassesCard(title: confirmation.bot, body: done))
                 voice.say("\(done).")
             } catch {
+                guard live else { return }
                 report(error.message, speak: true)
             }
         case .photo(let jpeg, let caption, let ref):
             model.go(to: ref)
             glasses.show(GlassesCard(title: confirmation.bot, body: "Sending the photo…"))
-            if let failed = await workspace.send(caption, photo: Photo(jpeg: jpeg, name: "Glasses.jpg"), to: ref) {
+            let failed = await workspace.send(caption, photo: Photo(jpeg: jpeg, name: "Glasses.jpg"), to: ref)
+            guard live else { return }
+            if let failed {
                 report(failed, speak: true)
             } else {
                 note("Photo sent to \(confirmation.bot)")
@@ -480,8 +495,9 @@ final class HandsFree {
     /// in the chat on screen is said and shown.
     /// While the person talks, decides or waits on a photo, it is held, and comes once they're done.
     func announce(_ message: ChatMessage, from bot: Bot) {
+        guard live else { return }
         guard pending == nil, !listening, !busy else {
-            held.append((message, bot))
+            held.append((bot.ref, message.messageId))
             return
         }
         let me = workspace?.me
@@ -497,16 +513,30 @@ final class HandsFree {
         glasses.show(card)
     }
 
-    /// Says and shows what came while the person was busy, once they aren't.
+    /// Says and shows what came while the person was busy, once they aren't. Nothing is said from the copy that came:
+    /// each bot's asks are read again from the workspace, so one answered or dismissed meanwhile, here or elsewhere,
+    /// stays quiet; a reply is said only while its chat is still on screen.
     private func release() {
-        guard pending == nil, !listening, !busy, !held.isEmpty else { return }
+        guard live, pending == nil, !listening, !busy, !held.isEmpty, let workspace else { return }
         let messages = held
         held = []
-        let me = workspace?.me
-        for (message, bot) in messages {
-            // An ask answered or dismissed while it was held isn't waiting any more: it is dropped, not announced.
-            if let ask = OpenAsks.find(in: [message]).first(where: { $0.isFor(me) }), !stillOpen(ask) { continue }
-            announce(message, from: bot)
+        Task {
+            var asks: [OpenAsk] = []
+            for ref in Set(messages.map(\.ref)) {
+                let ids = Set(messages.filter { $0.ref == ref }.map(\.messageId))
+                asks += (await workspace.readOpenAsks(ref) ?? []).filter { ids.contains($0.messageId) && $0.isFor(workspace.me) }
+            }
+            guard live else { return }
+            // Busy again meanwhile: they wait for the next time.
+            guard pending == nil, !listening, !busy else {
+                held = messages + held
+                return
+            }
+            for (ref, id) in messages where ref == model.activeBot {
+                guard let message = workspace.chats[ref]?.messages.first(where: { $0.messageId == id }), OpenAsks.find(in: [message]).isEmpty, let bot = workspace.bot(ref) else { continue }
+                announce(message, from: bot)
+            }
+            if let ask = asks.last, let bot = workspace.bot(ask.project) { present(ask, from: bot, speak: true) }
         }
     }
 

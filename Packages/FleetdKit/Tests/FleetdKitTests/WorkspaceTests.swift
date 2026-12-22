@@ -224,6 +224,17 @@ private func ids() -> () -> String {
         #expect(log.messages.filter { $0.text == "Status?" }.count == 1)
     }
 
+    @Test func readsABotsOpenAsksFreshWithoutOpeningItsChat() async throws {
+        // Only the approval still waits: the question that came with it was answered elsewhere meanwhile.
+        hub.answer("chat_history", #"{"messages":[{"messageId":"m6","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":7,"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z","item":{"kind":"command_approval","requestId":"Q7","machineId":"devbox","state":"open","gated":{"argv":["./deploy.sh","--prod"],"class":"prod_write","reason":"Deploy the stock changes","timeoutSec":600}}}],"moreBefore":false,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":90,"leadWorking":false,"needsYou":true}}"#)
+        let asks = try #require(await workspace.readOpenAsks(inventory))
+        #expect(asks.map(\.id) == ["m6#0"])
+        #expect(hub.calls("chat_history").first?["waiting"] == .bool(true))
+        // The chat stays as it was: not opened, not watched.
+        #expect(workspace.chats[inventory] == nil)
+        #expect(hub.watching.isEmpty)
+    }
+
     @Test func aSendReportsItsOwnOutcomeNotAnOlderFailure() async throws {
         try await openInventory()
         hub.fail("chat_send", HubError(code: "disconnected", message: "The connection to the workspace dropped."))
