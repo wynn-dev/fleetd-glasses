@@ -52,8 +52,10 @@ public struct Chart: Equatable, Sendable {
     public var unit: String?
     /// Bars or areas stacked on each other (a report's).
     public var stacked = false
+    /// Bars asked for down the page, a label over each.
+    public var sideways = false
 
-    public init(form: Form, title: String? = nil, subtitle: String? = nil, x: [String], series: [Series], unit: String? = nil, stacked: Bool = false) {
+    public init(form: Form, title: String? = nil, subtitle: String? = nil, x: [String], series: [Series], unit: String? = nil, stacked: Bool = false, sideways: Bool = false) {
         self.form = form
         self.title = title
         self.subtitle = subtitle
@@ -61,6 +63,7 @@ public struct Chart: Equatable, Sendable {
         self.series = series
         self.unit = unit
         self.stacked = stacked
+        self.sideways = sideways
     }
 
     /// Its numbers as a table: a label a row, a series a column.
@@ -213,7 +216,7 @@ public struct DiffCard: Equatable, Sendable {
 }
 
 /// A report an agent published: `artifact:[<bot>/]<name>[@<version>]`.
-public struct ReportRef: Equatable, Hashable, Sendable {
+public struct ReportRef: Equatable, Hashable, Sendable, Identifiable {
     /// Another bot's: its id, or its title as lowercase hyphened words.
     public var bot: String?
     public let name: String
@@ -226,6 +229,8 @@ public struct ReportRef: Equatable, Hashable, Sendable {
         self.version = version
         self.title = title
     }
+
+    public var id: Self { self }
 
     /// From an `artifact:` link; nil for anything else.
     public init?(link: String, title: String? = nil) {
