@@ -37,6 +37,10 @@ public struct ChatStatusLine: Codable, Sendable, Equatable {
 public struct ChatOpenItem: Codable, Sendable, Equatable {
     public let kind: String
     public let messageId: String
+
+    /// A sign-in, a code or another secret. The hub lists it so, an approval, or a memory line held for an admin; a
+    /// kind newer than this app counts as one, as a needless yes is the smaller mistake.
+    var isRequest: Bool { !["command_approval", "memory_hold"].contains(kind) }
 }
 
 /// A bot's chat at a glance (`ProjectChatState`, also the `chat.waiting` event's data).

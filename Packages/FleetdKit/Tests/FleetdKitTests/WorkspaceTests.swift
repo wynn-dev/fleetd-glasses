@@ -360,7 +360,7 @@ private func ids() -> () -> String {
         let state = try #require(workspace.bot(inventory)?.chat)
         let read = WaitingOnMe.Read(state: state, revision: 0, messages: [try request("r1")])
         func known(_ chats: [ProjectRef: ChatLog], revision: Int = 0) -> [String] {
-            WaitingOnMe.derive(bots: workspace.bots, chats: chats, reads: [inventory: read], revisions: [inventory: revision], me: workspace.me, watched: nil).requests.map(\.messageId)
+            WaitingOnMe.derive(bots: workspace.bots, chats: chats, reads: [inventory: read], revisions: [inventory: revision], me: workspace.me, watched: nil).requests.map(\.id)
         }
         #expect(known([:]) == ["r1"])
         // Something was written there since: it may still be open, whatever the chat state says, until read again.
@@ -374,6 +374,25 @@ private func ids() -> () -> String {
         // Gone from the chat, which was read since: an older read doesn't bring it back.
         (log.messages, log.waiting, log.waitingRead) = ([], [], true)
         #expect(known([inventory: log], revision: 1).isEmpty)
+    }
+
+    /// One the chat state lists counts, though its message was never read: a teammate's too, without its title. An
+    /// approval or a held memory line isn't one, and the chat's own copy tells when it closed.
+    @Test func aRequestOnlyTheChatStateListsIsKnown() throws {
+        func item(_ kind: String, _ id: String) -> ChatOpenItem { ChatOpenItem(kind: kind, messageId: id) }
+        func message(_ state: String) throws -> ChatMessage {
+            try JSONDecoder().decode(ChatMessage.self, from: Data(#"{"messageId":"r1","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":1,"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z","item":{"kind":"secret_request","state":"\#(state)"}}"#.utf8))
+        }
+        var bot = try #require(workspace.bot(inventory))
+        bot.chat = ProjectChatState(projectRef: inventory, lastSeq: 7, needsYou: true, openItems: [item("command_approval", "a1"), item("secret_request", "r1"), item("memory_hold", "h1"), item("newer_kind", "r2")], needsYouFor: ["p2"])
+        func known(_ messages: [ChatMessage]) -> [WaitingOnMe.Request] {
+            var log = ChatLog()
+            log.messages = messages
+            return WaitingOnMe.derive(bots: [bot], chats: messages.isEmpty ? [:] : [inventory: log], reads: [:], me: "p1", watched: nil).requests
+        }
+        #expect(known([]) == [.init(id: "r1", project: inventory, title: nil), .init(id: "r2", project: inventory, title: nil)])
+        #expect(known([try message("open")]) == [.init(id: "r1", project: inventory, title: "Secret needed"), .init(id: "r2", project: inventory, title: nil)])
+        #expect(known([try message("withdrawn")]).map(\.id) == ["r2"])
     }
 
     /// Any change to a bot's messages counts, open chat or not: a dismissal needn't move its chat state.

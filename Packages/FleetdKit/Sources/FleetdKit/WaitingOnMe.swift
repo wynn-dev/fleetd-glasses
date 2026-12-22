@@ -29,13 +29,23 @@ public struct WaitingOnMe: Equatable, Sendable {
         }
     }
 
+    /// A sign-in, a code or an import that is open.
+    public struct Request: Identifiable, Equatable, Sendable {
+        /// Its message's.
+        public let id: String
+        public let project: ProjectRef
+        /// `nil` while only the bot's chat state lists it, its message not read.
+        public let title: String?
+    }
+
     /// The asks this person answers: the chat on screen's first, then oldest first.
     public let asks: [OpenAsk]
     /// The questions this person answers in their own words: a message to the bot answers them.
     public let inWords: [ChatMessage]
-    /// The sign-ins, codes and imports open in any chat, as far as they are known. A message answers none, but what is
-    /// said may be meant for one: a teammate's too, as everyone in its chat sees and hears it.
-    public let requests: [ChatMessage]
+    /// The sign-ins, codes and imports open in any chat, as far as they are known: from its messages, from a read of what
+    /// waits there, or from its chat state's list. A message answers none, but what is said may be meant for one: a
+    /// teammate's too, as everyone in its chat sees and hears it.
+    public let requests: [Request]
     /// Bots waiting on this person whose asks aren't known: a read not made yet, out of date or failed, the chat on
     /// screen still loading, and something addressed to someone while who this person is isn't known. Unknown, not closed.
     public let checking: [ProjectRef]
@@ -52,7 +62,7 @@ public struct WaitingOnMe: Equatable, Sendable {
     public static func derive(bots: [Bot], chats: [ProjectRef: ChatLog], reads: [ProjectRef: Read], revisions: [ProjectRef: Int] = [:], me: String?, watched: ProjectRef?) -> WaitingOnMe {
         var asks: [OpenAsk] = []
         var inWords: [ChatMessage] = []
-        var requests: [ChatMessage] = []
+        var requests: [Request] = []
         var checking: [ProjectRef] = []
         func take(_ open: [OpenAsk], _ questions: [ChatMessage], from bot: Bot) {
             asks += open.filter { $0.isFor(me) }
@@ -67,7 +77,11 @@ public struct WaitingOnMe: Equatable, Sendable {
             // The chat's own copy is the newer one. Without it, those last read count until they are read again.
             let loaded = Set((log?.known ?? []).map(\.messageId))
             let told = (log?.waitingRead == true ? read : last)?.requests ?? []
-            requests += told.filter { !loaded.contains($0.messageId) } + (log?.handoffs ?? [])
+            let known = told.filter { !loaded.contains($0.messageId) } + (log?.handoffs ?? [])
+            // Those only its chat state lists, less any the chat has as closed since.
+            let settled = Set(known.map(\.messageId) + (log?.known ?? []).filter { $0.handoff != nil }.map(\.messageId))
+            let listed = (bot.chat?.openItems ?? []).filter { $0.isRequest && !settled.contains($0.messageId) }
+            requests += known.map { Request(id: $0.messageId, project: bot.ref, title: $0.handoff?.title) } + listed.map { Request(id: $0.messageId, project: bot.ref, title: nil) }
             let onScreen = bot.ref == watched && log?.loading == false && log?.error == nil && log?.waitingRead == true
             if onScreen, let log {
                 // Questions in words only while the hub says something waits: it knows best what still needs an answer.

@@ -6,7 +6,7 @@ import Testing
 
 /// A sign-in, a code or an import only the fleetd app may take: shown with where to finish it, on the glasses too, and
 /// nothing said to them answers it: it goes as a message, only after a yes that is told so. With no request known, a
-/// short message with numbers in it, a code maybe, still waits for a yes, and other words go at once.
+/// message with numbers in it, a code maybe, still waits for a yes, and other words go at once.
 @MainActor @Suite struct HandoffTests {
     private let inventory = ProjectRef(machineId: "devbox", projectId: "inventory")
 
@@ -83,10 +83,12 @@ import Testing
 
     nonisolated private static let told = "This doesn't answer “Code for Bean Supply”. Finish it in the fleetd app."
 
-    /// Said to Inventory, and what is held: codes in every spelling, and short messages with numbers in them.
+    /// Said to Inventory, and what is held: codes in every spelling, and messages with numbers in them, however long.
     nonisolated private static let numbers = [
         "ABCD one two", "ABCD 12", "A B C D one two", "ABC one two", "ABC one two three", "D0CS", "DOC5", "ABCDE 12345", "ABCD-one-two",
         "123456", "482-913.", "abc 123", "The code is 123456", "The code is four eight two nine one three", "The code is 4 8 2 9 1 3", "Run 3",
+        "One million", "Set the budget to two billion", "Two hundred and five", "Use this code to finish signing in now 123456",
+        "Move the beans on shelf 12 next to the lamps by the door",
     ]
 
     /// Numbers wait for a yes, whether or not a request is known, then go once as they were shown and said. A no drops them.
@@ -108,6 +110,19 @@ import Testing
             await talk.handsFree.confirm()
             #expect(talk.sent.count == (yes ? 1 : 0))
         }
+    }
+
+    /// The bot's name said without a command stays in the words, and changes nothing.
+    @Test func numbersWaitWithTheBotsNameInFront() async throws {
+        let said = "Inventory, use this code to finish signing in now 123456"
+        let talk = try await start(#""text":"All counted.""#, said: said)
+        defer { talk.close() }
+        talk.handsFree.talk()
+        try await talk.settled()
+        #expect(talk.sent.isEmpty)
+        #expect(talk.handsFree.pending?.detail == "“\(said)”")
+        await talk.handsFree.heard("Yes")
+        #expect(talk.sent == [.string(said)])
     }
 
     /// Nothing waits: other words go at once.
@@ -177,7 +192,10 @@ import Testing
         let glasses = FakeGlasses(photo: photo)
         let voice = FakeVoice(said: said, waits: photo == nil)
         let model = AppModel(store: MemoryCredentialStore(), glasses: glasses, voice: voice)
-        return Talk(hub: hub, workspace: workspace, glasses: glasses, voice: voice, model: model, handsFree: HandsFree(model: model, workspace: workspace))
+        let handsFree = HandsFree(model: model, workspace: workspace)
+        // As the app does.
+        workspace.onLeadMessage = { [weak handsFree] bot, message in handsFree?.announce(message, from: bot) }
+        return Talk(hub: hub, workspace: workspace, glasses: glasses, voice: voice, model: model, handsFree: handsFree)
     }
 
     private var atDocs: [Any] {
@@ -232,6 +250,154 @@ import Testing
         #expect(talk.handsFree.pending?.detail == "“\(said)”" + (known ? "\n" + Self.told : ""))
         await talk.handsFree.confirm()
         #expect(talk.sent == [.string(said)])
+    }
+
+    /// What the workspace tells of a bot, live.
+    private func event(_ type: String, _ data: String, in talk: Talk) throws {
+        talk.workspace.apply(.event(try JSONDecoder().decode(HubEvent.self, from: Data(#"{"seq":42,"type":"\#(type)","at":"2026-10-28T12:01:00Z","data":\#(data)}"#.utf8))))
+    }
+
+    /// Docs' chat state lists a code asked of a teammate: this person, p1, isn't waited on.
+    private func listAtDocs(_ talk: Talk, needsYouFor: String = #","needsYouFor":["p2"]"#, items: String = #"[{"kind":"secret_request","messageId":"m1","for":"p2"}]"#) throws {
+        try event("chat.waiting", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"lastSeq":4,"leadWorking":false,"needsYou":true\#(needsYouFor),"openItems":\#(items)}"#, in: talk)
+    }
+
+    private func isPerson1(_ talk: Talk) async throws {
+        for _ in 0..<5 { talk.hub.answer("hub_info", Data(#"{"me":{"personId":"p1","name":"Sam"}}"#.utf8)) }
+        await talk.workspace.readMe()
+        try #require(talk.workspace.bot(docs)?.me == "p1")
+    }
+
+    nonisolated private static let unnamed = "This doesn't answer a waiting sign-in or code. Finish it in the fleetd app."
+
+    /// Every way the app has to know that a request is open at a bot. Each holds ordinary words, which go once on a yes.
+    enum Source: String, CaseIterable {
+        /// In the chat's loaded messages.
+        case loaded
+        /// Older than those: in what waits behind them.
+        case behind
+        /// In a chat never opened: read because the workspace says the bot waits on this person.
+        case read
+        /// Only listed in the bot's chat state, for a teammate: live, and as the workspace sends it on connecting.
+        case listed, connected
+        /// Told live, in a chat never opened and in the open one.
+        case told, toldInOpenChat
+        /// The bot is known to wait, but for what isn't: the read failed.
+        case unreadable
+        /// The same, with the request listed.
+        case unreadableListed
+        /// Open as they began to talk, closed since.
+        case began
+    }
+
+    @Test(arguments: Source.allCases, [0, 1]) func everyWayToKnowOfARequestHoldsWords(source: Source, kind: Int) async throws {
+        let (fields, first) = Self.asks[kind]
+        // The chat state lists sign-ins and codes; an import it only marks as waiting.
+        if kind == 1, [.listed, .connected, .unreadableListed].contains(source) { return }
+        let named = "This doesn't answer “\(first.replacingOccurrences(of: ". Finish it in the fleetd app.", with: "”. Finish it in the fleetd app."))"
+        let mayAnswer = "It may have a question waiting: this would answer it."
+        func messageAtDocs(seq: Int = 1) -> String { message(fields).replacingOccurrences(of: #""projectId":"inventory""#, with: #""projectId":"docs""#).replacingOccurrences(of: #""seq":1,"#, with: #""seq":\#(seq),"#) }
+        let words = "Check the shipment"
+        let talk: Talk
+        var lines = [named]
+        switch source {
+        case .loaded, .behind, .began:
+            talk = try await start(fields, said: "Tell inventory " + words, behind: source == .behind, waits: true)
+        default:
+            let failed = [.unreadable, .unreadableListed].contains(source)
+            // What was told or listed isn't in a read, so nothing but its own way tells of it.
+            let waits = Waits(failed ? nil : source == .read ? [try JSONSerialization.jsonObject(with: Data(messageAtDocs().utf8))] : [])
+            talk = try startAtDocs(said: "Tell Docs " + words, waits: waits)
+            try await isPerson1(talk)
+            switch source {
+            case .read:
+                try listAtDocs(talk, needsYouFor: "", items: "[]")
+                for _ in 0..<200 where talk.hub.calls("chat_history").count(where: Self.isDocs) < 1 { try await Task.sleep(for: .milliseconds(10)) }
+                try await Task.sleep(for: .milliseconds(50))
+            case .listed:
+                try listAtDocs(talk)
+                lines = [Self.unnamed]
+            case .connected:
+                var snapshot = try #require(try JSONSerialization.jsonObject(with: fixture("snapshot")) as? [String: Any])
+                let chats = try #require(snapshot["chats"] as? [[String: Any]])
+                let state: [String: Any] = ["projectRef": ["machineId": "devbox", "projectId": "docs"], "lastSeq": 4, "leadWorking": false, "needsYou": true, "needsYouFor": ["p2"], "openItems": [["kind": "secret_request", "messageId": "m1", "for": "p2"]]]
+                snapshot["chats"] = chats.filter { ($0["projectRef"] as? [String: Any])?["projectId"] as? String != "docs" } + [state]
+                talk.workspace.apply(.snapshot(try JSONDecoder().decode(FleetSnapshot.self, from: JSONSerialization.data(withJSONObject: snapshot))))
+                lines = [Self.unnamed]
+            case .told, .toldInOpenChat:
+                if source == .toldInOpenChat {
+                    await talk.workspace.open(docs)
+                    #expect(talk.workspace.chats[docs]?.handoffs.isEmpty == true)
+                }
+                waits.messages = nil
+                try event("chat.message", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"messageId":"m1","seq":5,"author":"lead","state":"final","message":\#(messageAtDocs(seq: 5))}"#, in: talk)
+            case .unreadable:
+                try listAtDocs(talk, needsYouFor: "", items: "[]")
+                lines = [mayAnswer]
+            case .unreadableListed:
+                try listAtDocs(talk, needsYouFor: "")
+                lines = [mayAnswer, Self.unnamed]
+            case .loaded, .behind, .began: break
+            }
+        }
+        defer { talk.close() }
+        talk.handsFree.talk()
+        for _ in 0..<200 where !talk.voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
+        if source == .began {
+            try withdraw(fields, in: talk.workspace)
+            lines = [named.replacingOccurrences(of: ". Finish it in the fleetd app.", with: ", which just closed.")]
+        }
+        talk.handsFree.talk()
+        try await talk.settled()
+        #expect(talk.sent.isEmpty)
+        let detail = (["“\(words)”"] + lines).joined(separator: "\n")
+        #expect(talk.handsFree.pending?.detail == detail)
+        #expect(talk.voice.spoken.last?.contains(detail) == true)
+        await talk.handsFree.heard("Yes")
+        #expect(talk.handsFree.pending == nil)
+        #expect(talk.sent == [.string(words)])
+        await talk.handsFree.confirm()
+        #expect(talk.sent.count == 1)
+    }
+
+    /// An approval or a held memory line listed for a teammate is no request: words go at once.
+    @Test func otherThingsListedHoldNothing() async throws {
+        let talk = try startAtDocs(said: "Tell Docs check the shipment", waits: Waits([]))
+        defer { talk.close() }
+        try await isPerson1(talk)
+        try listAtDocs(talk, items: #"[{"kind":"command_approval","messageId":"m1"},{"kind":"memory_hold","messageId":"m2"}]"#)
+        talk.handsFree.talk()
+        for _ in 0..<200 where !talk.voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
+        talk.handsFree.talk()
+        try await talk.settled()
+        #expect(talk.sent == [.string("Check the shipment")])
+    }
+
+    /// A teammate's code listed while a card is up, a message's or a photo's: the first yes asks again, the second sends.
+    /// Known from the start, a photo's first card says it.
+    @Test(arguments: [false, true]) func aListedRequestIsAskedAbout(photo: Bool) async throws {
+        let talk = try startAtDocs(said: photo ? "Tell Docs take a photo caption 123456" : "Tell Docs 123456", photo: photo ? Data([1, 2, 3]) : nil, waits: Waits([]))
+        defer { talk.close() }
+        try await isPerson1(talk)
+        talk.handsFree.talk()
+        if !photo {
+            for _ in 0..<200 where !talk.voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
+            talk.handsFree.talk()
+        }
+        try await talk.settled()
+        let words = photo ? "123456" : "“123456”"
+        #expect(talk.handsFree.pending?.detail == words)
+        try listAtDocs(talk)
+        await talk.handsFree.confirm()
+        #expect(talk.sent.isEmpty)
+        #expect(talk.handsFree.pending?.detail == words + "\n" + Self.unnamed)
+        await talk.handsFree.confirm()
+        #expect(talk.sent == [.string("123456")])
+        guard photo else { return }
+        await talk.handsFree.heard("Tell Docs take a photo caption shelf")
+        #expect(talk.handsFree.pending?.detail.hasSuffix("\n" + Self.unnamed) == true)
+        await talk.handsFree.heard("No")
+        #expect(talk.sent.count == 1)
     }
 
     /// A request found while the photo waits: the first yes sends nothing and asks again, saying so; the second sends.

@@ -8,7 +8,7 @@ import VoiceKit
 /// a headset's button), the words become an intent, and the intent acts on the current or named bot. Leads' replies
 /// and asks come back spoken and on the display, where the wearer can also open the bots and read (`Screens`).
 ///
-/// Plain messages go at once. Anything that answers an ask, any photo, a short message with numbers in it, and anything
+/// Plain messages go at once. Anything that answers an ask, any photo, a message with numbers in it, and anything
 /// said to a bot known to wait for a sign-in, a code or an import waits for one confirmation on the glasses (a pinch) or
 /// the phone first, so a word the recognizer got wrong can't approve a deploy or send a picture. A pinch says which
 /// screen it was on, and does nothing once the display has moved on to another.
@@ -28,7 +28,7 @@ final class HandsFree {
             case photo(Data, caption: String, to: ProjectRef, answering: Answered)
             /// Words for a lead with something waiting, or maybe waiting: a message answers a question, and may be meant
             /// for a request, so it goes only after a yes, and only while what waits is what the person was asked about.
-            /// Or a short message with numbers in it, whatever waits.
+            /// Or a message with numbers in it, whatever waits.
             case message(String, to: ProjectRef, answering: Answered)
         }
 
@@ -49,7 +49,8 @@ final class HandsFree {
         /// A sign-in, a code or an import: a message doesn't answer it, but may be meant for it.
         struct Request: Equatable {
             let id: String
-            let title: String
+            /// `nil` when its message wasn't read.
+            let title: String?
             /// False once it closed as the person talked.
             let isOpen: Bool
         }
@@ -76,7 +77,13 @@ final class HandsFree {
             case 1: "This answers its question."
             case let count: "This answers its \(count) questions."
             }
-            return [question].compactMap(\.self) + requests.map { "This doesn't answer “\($0.title)”\($0.isOpen ? ". \(Handoff.place)" : ", which just closed.")" }
+            var lines = [question].compactMap(\.self)
+            for request in requests {
+                let name = request.title.map { "“\($0)”" } ?? "a waiting sign-in or code"
+                let line = "This doesn't answer \(name)\(request.isOpen ? ". \(Handoff.place)" : ", which just closed.")"
+                if !lines.contains(line) { lines.append(line) }
+            }
+            return lines
         }
     }
 
@@ -167,7 +174,7 @@ final class HandsFree {
     @ObservationIgnored private var heardFor: OpenAsk?
     /// The sign-ins, codes and imports open as the person began to talk: what they say may be meant for one, though it
     /// closes meanwhile.
-    @ObservationIgnored private var heardBeside: [ChatMessage] = []
+    @ObservationIgnored private var heardBeside: [WaitingOnMe.Request] = []
     @ObservationIgnored private var wasLive = false
     /// False once the workspace changed: this loop's late results are dropped.
     @ObservationIgnored private var live = true
@@ -331,7 +338,7 @@ final class HandsFree {
             model.go(to: bot.ref)
             // Any message to a lead answers the question it has waiting: so it needs a yes, like any other answer, and
             // an option misheard or said loosely ("run one") can't close the question by accident. So do words said
-            // beside a sign-in, a code or an import: they may be meant for it. A short message with numbers always does.
+            // beside a sign-in, a code or an import: they may be meant for it. A message with numbers always does.
             let answering = answered(by: bot.ref, now, beside: beside)
             if !answering.isEmpty || SpokenNumbers.matter(in: text) {
                 return requestConfirmation(messageConfirmation(text, to: bot.ref, bot: bot.title, answering: answering))
@@ -420,15 +427,15 @@ final class HandsFree {
         }
     }
 
-    private func answered(by ref: ProjectRef, _ now: WaitingOnMe, beside: [ChatMessage] = []) -> Answered {
+    private func answered(by ref: ProjectRef, _ now: WaitingOnMe, beside: [WaitingOnMe.Request] = []) -> Answered {
         let questions = now.asks.filter { ask in
             guard ask.project == ref, case .question = ask.kind else { return false }
             return true
         }
         let unknown = now.checking.contains(ref)
         let inWords = now.inWords.filter { $0.projectRef == ref }
-        func requests(_ messages: [ChatMessage], isOpen: Bool) -> [Answered.Request] {
-            messages.filter { $0.projectRef == ref }.compactMap { message in message.handoff.map { Answered.Request(id: message.id, title: $0.title, isOpen: isOpen) } }
+        func requests(_ known: [WaitingOnMe.Request], isOpen: Bool) -> [Answered.Request] {
+            known.filter { $0.project == ref }.map { Answered.Request(id: $0.id, title: $0.title, isOpen: isOpen) }
         }
         let closed = beside.filter { old in !now.requests.contains { $0.id == old.id } }
         return Answered(questions: Set(questions.map(\.id) + inWords.map(\.id)), requests: requests(now.requests, isOpen: true) + requests(closed, isOpen: false), unknown: unknown, revision: unknown ? workspace?.revisions[ref, default: 0] : nil)
@@ -479,7 +486,7 @@ final class HandsFree {
 
     // MARK: - Photos
 
-    private func snapshot(caption: String?, for bot: Bot, beside: [ChatMessage]) async {
+    private func snapshot(caption: String?, for bot: Bot, beside: [WaitingOnMe.Request]) async {
         guard glasses.status.isConnected else {
             return report("Connect your glasses to take a picture.", speak: true)
         }
@@ -883,6 +890,10 @@ final class HandsFree {
     /// they're busy or reading something else. Asks aren't taken from it: they come from what waits (`refresh`), which
     /// the message changed.
     func announce(_ message: ChatMessage, from bot: Bot) {
+        // A sign-in, code or import told in a chat never opened, which so doesn't hold it, is known until it is read again.
+        if live, message.handoff?.isOpen == true, workspace?.chats[bot.ref] == nil {
+            reads[bot.ref] = WaitingOnMe.Read(state: nil, revision: -1, asks: nil, requests: (reads[bot.ref]?.requests ?? []) + [message])
+        }
         guard live, bot.ref == model.activeBot, OpenAsks.find(in: [message]).isEmpty else { return }
         let awaited = place == .bot(bot.ref, reply: nil, page: 0)
         guard pending == nil, !listening, !busy, !browsing || awaited else {
