@@ -16,7 +16,7 @@ struct MarkupBubble: View {
             ForEach(Array(Self.sections(markup.blocks, streaming: streaming).enumerated()), id: \.offset) { _, section in
                 switch section {
                 case .prose(let blocks):
-                    ProseView(blocks: blocks).equatable().bubble(mine: false).padding(.trailing, 32)
+                    Narrowed(by: 32) { ProseView(blocks: blocks).equatable().bubble(mine: false) }
                 case .code(let language, let code):
                     CodeCard(language: language, code: code)
                 case .table(let header, let rows):
@@ -84,7 +84,7 @@ struct ProseView: View, Equatable {
     var quiet = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        Column(spacing: 9) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 BlockView(block: block, first: index == 0, quiet: quiet)
             }
@@ -106,7 +106,6 @@ private struct BlockView: View {
             Text(words)
                 .font(level == 1 ? .title3.weight(.bold) : level == 2 ? .headline : .subheadline.weight(.semibold))
                 .foregroundStyle(Theme.label)
-                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, first ? 0 : 6)
                 .accessibilityAddTraits(.isHeader)
         case .list(let items):
@@ -131,24 +130,21 @@ private struct BlockView: View {
         Text(words)
             .font(.body)
             .foregroundStyle(quiet ? Theme.secondary : Theme.label)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 private struct ListView: View {
     let items: [Markup.Item]
     let quiet: Bool
-    @ScaledMetric(relativeTo: .body) private var bullet: CGFloat = 5
 
     var body: some View {
         // Numbers line up on their right, however long the longest is.
-        let widest = items.compactMap { if case .number(let n) = $0.mark { n } else { nil } }.max()
-        VStack(alignment: .leading, spacing: 6) {
+        let digits = items.compactMap { if case .number(let n) = $0.mark { String(n).count } else { nil } }.max() ?? 1
+        Column(spacing: 6) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    mark(item.mark, widest: widest)
-                        .foregroundStyle(Theme.secondary)
-                    VStack(alignment: .leading, spacing: 6) {
+                Marked {
+                    mark(item.mark, digits: digits)
+                    Column(spacing: 6) {
                         ForEach(Array(item.blocks.enumerated()), id: \.offset) { index, block in
                             BlockView(block: block, first: index == 0, quiet: quiet || item.mark == .task(done: true))
                         }
@@ -159,20 +155,13 @@ private struct ListView: View {
         }
     }
 
-    @ViewBuilder private func mark(_ mark: Markup.Item.Mark, widest: Int?) -> some View {
+    @ViewBuilder private func mark(_ mark: Markup.Item.Mark, digits: Int) -> some View {
         switch mark {
         case .bullet:
-            Text(" ")
-                .font(.body)
-                .frame(width: bullet)
-                .overlay { Circle().frame(width: bullet, height: bullet) }
-                .accessibilityHidden(true)
+            Text("•").font(.body).foregroundStyle(Theme.secondary).accessibilityHidden(true)
         case .number(let n):
-            Text("\(widest ?? n).")
-                .hidden()
-                .overlay(alignment: .trailing) { Text("\(n).").fixedSize() }
-                .font(.body.monospacedDigit())
-                .accessibilityRepresentation { Text("\(n).") }
+            // A figure space is as wide as a digit.
+            Text(String(repeating: "\u{2007}", count: max(0, digits - String(n).count)) + "\(n).").font(.body.monospacedDigit()).foregroundStyle(Theme.secondary)
         case .task(let done):
             CheckMark(done: done)
         }
@@ -183,7 +172,7 @@ struct CheckMark: View {
     let done: Bool
 
     var body: some View {
-        Image(systemName: done ? "checkmark.circle.fill" : "circle")
+        Text(Image(systemName: done ? "checkmark.circle.fill" : "circle"))
             .font(.body)
             .foregroundStyle(done ? AnyShapeStyle(Theme.success) : AnyShapeStyle(Theme.tertiary))
             .accessibilityLabel(done ? "Done" : "To do")
@@ -212,10 +201,13 @@ struct CodeCard: View {
     let language: String?
     let code: String
     @State private var whole = false
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        let _ = size
         let lines = code.count { $0.isNewline } + 1
         let long = lines > Self.lines + 4
+        let shown = long ? code.split(separator: "\n", maxSplits: Self.lines, omittingEmptySubsequences: false).prefix(Self.lines).joined(separator: "\n") : code
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Text(language.map(Self.name) ?? "Code")
@@ -227,12 +219,9 @@ struct CodeCard: View {
             .padding(.leading, 14)
             .padding(.trailing, 8)
             .padding(.top, 6)
-            ScrollView(.horizontal) {
-                CodeText(code: long ? code.split(separator: "\n", maxSplits: Self.lines, omittingEmptySubsequences: false).prefix(Self.lines).joined(separator: "\n") : code)
-                    .padding(.horizontal, 14)
+            Sideways(fits: Mono.width(shown, .footnote).map { $0 + 30 <= MessageLayout.width } ?? false) {
+                CodeText(code: shown).padding(.horizontal, 14)
             }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .padding(.top, 2)
             .padding(.bottom, long ? 4 : 12)
             if long { MoreButton(label: "Show all \(lines) lines") { whole = true } }

@@ -65,7 +65,7 @@ struct TableGrid: View {
 
     var body: some View {
         let numeric = header.indices.map { column in Self.isNumeric(rows.map { $0[column] }) }
-        ScrollView(.horizontal) {
+        Sideways(fits: TableLayout.alwaysFits(header.count, room: room)) {
             TableLayout(columns: header.count, room: room) {
                 ForEach(header.indices, id: \.self) { column in
                     Text(header[column])
@@ -78,19 +78,17 @@ struct TableGrid: View {
                 ForEach(rows.indices, id: \.self) { row in
                     ForEach(header.indices, id: \.self) { column in
                         Text(rows[row][column])
-                            .font(numeric[column] ? .subheadline.monospacedDigit() : .subheadline)
-                            .foregroundStyle(Theme.label)
                             .multilineTextAlignment(numeric[column] ? .trailing : .leading)
                             .layoutValue(key: Trailing.self, value: numeric[column])
                             .accessibilityLabel(Self.spoken(header[column], rows[row][column]))
                     }
                 }
             }
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(Theme.label)
             .tint(Theme.link)
             .padding(.horizontal, inset)
         }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
     private static func spoken(_ header: AttributedString, _ cell: AttributedString) -> Text {
@@ -101,7 +99,18 @@ struct TableGrid: View {
     /// Whether a column is numbers (`1,204`, `-3.5%`, `$12`, `4 ms`): they line up on their right.
     static func isNumeric(_ cells: [AttributedString]) -> Bool {
         let words = cells.map { String($0.characters).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && $0 != "-" && $0 != "–" }
-        return !words.isEmpty && words.allSatisfy { $0.wholeMatch(of: /[+\-−]?[$€£]?\d[\d,.]*( ?[%×x]| ?[A-Za-z]{1,3})?/) != nil }
+        return !words.isEmpty && words.allSatisfy(isNumber)
+    }
+
+    /// By hand: a pattern costs more than the cells take to draw.
+    private static func isNumber(_ word: String) -> Bool {
+        var rest = Substring(word)
+        if let sign = rest.first, "+-−".contains(sign) { rest.removeFirst() }
+        if let money = rest.first, "$€£".contains(money) { rest.removeFirst() }
+        guard let first = rest.first, first.isASCII, first.isNumber else { return false }
+        rest = rest.drop { $0.isASCII && $0.isNumber || $0 == "," || $0 == "." }
+        if rest.count > 1, rest.first == " " { rest.removeFirst() }
+        return rest.isEmpty || ["%", "×"].contains(rest) || (rest.count <= 3 && rest.allSatisfy { $0.isASCII && $0.isLetter })
     }
 }
 
@@ -125,23 +134,32 @@ struct TableLayout: Layout {
 
     private func measure(_ subviews: Subviews) -> Cache {
         guard columns > 0 else { return Cache() }
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
         var natural = [CGFloat](repeating: 0, count: columns)
-        for (i, view) in subviews.enumerated() { natural[i % columns] = max(natural[i % columns], view.sizeThatFits(.unspecified).width.rounded(.up)) }
+        for (i, size) in sizes.enumerated() { natural[i % columns] = max(natural[i % columns], size.width.rounded(.up)) }
         let widths = Self.widths(natural, room: room - gap * CGFloat(columns - 1), widest: room * 0.62)
         var heights = [CGFloat](repeating: 0, count: (subviews.count + columns - 1) / columns)
         for (i, view) in subviews.enumerated() {
-            heights[i / columns] = max(heights[i / columns], view.sizeThatFits(ProposedViewSize(width: widths[i % columns], height: nil)).height.rounded(.up))
+            // One whose words fit its column is as tall as it already said.
+            let size = sizes[i].width <= widths[i % columns] ? sizes[i] : view.sizeThatFits(ProposedViewSize(width: widths[i % columns], height: nil))
+            heights[i / columns] = max(heights[i / columns], size.height.rounded(.up))
         }
         return Cache(widths: widths, heights: heights)
     }
 
+    /// Whether so many columns fit however long their words are.
+    static func alwaysFits(_ columns: Int, room: CGFloat) -> Bool { CGFloat(columns) * narrowest + 18 * CGFloat(max(0, columns - 1)) <= room }
+
+    /// Where words start to break.
+    static let narrowest: CGFloat = 88
+
     /// Natural widths up to `widest`, spread evenly over the room they leave; when they are over it, the widest give way until all fit, but none under
-    /// 88 points, where words start to break: past that, the table scrolls.
+    /// `narrowest`: past that, the table scrolls.
     static func widths(_ natural: [CGFloat], room: CGFloat, widest: CGFloat) -> [CGFloat] {
         let capped = natural.map { min($0, widest) }
         let spare = room - capped.reduce(0, +)
         guard spare < 0 else { return capped.map { $0 + (spare / CGFloat(max(1, natural.count))).rounded(.down) } }
-        var low: CGFloat = 88, high = widest
+        var low = narrowest, high = widest
         guard capped.map({ min($0, low) }).reduce(0, +) <= room else { return capped }
         for _ in 0..<12 {
             let middle = (low + high) / 2
