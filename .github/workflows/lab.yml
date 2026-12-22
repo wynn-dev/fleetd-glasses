@@ -1,0 +1,32 @@
+name: Lab
+on: { push: { branches: ['fleetd/*-2'] } }
+concurrency: { group: lab-${{ github.ref }}, cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  lab:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [after, before, measure]
+    if: true
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - id: want
+        run: grep -qw "${{ matrix.what }}" lab/want && echo go=1 >> "$GITHUB_OUTPUT" || true
+      - if: steps.want.outputs.go
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -n1)"
+          brew install -q xcodegen oven-sh/bun/bun >/dev/null 2>&1
+          xcodegen --version; bun --version
+          git worktree add -q /tmp/before be9a155
+          case ${{ matrix.what }} in
+            after) lab/run.sh after "$PWD" shots; lab/run.sh after "$PWD" big ;;
+            before) lab/run.sh before /tmp/before shots ;;
+            measure) lab/run.sh before /tmp/before measure; lab/run.sh after "$PWD" measure ;;
+          esac
+      - if: steps.want.outputs.go
+        uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.what }}", path: lab/out, retention-days: 3 }

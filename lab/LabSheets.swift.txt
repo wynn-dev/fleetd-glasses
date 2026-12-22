@@ -1,0 +1,33 @@
+import FleetdKit
+import SwiftUI
+
+struct LabSheets: ViewModifier {
+    let model: AppModel
+    @State private var show: String?
+
+    func body(content: Content) -> some View {
+        content
+            .task {
+                try? await Task.sleep(for: .seconds(3))
+                show = ProcessInfo.processInfo.environment["LAB_SHOW"]
+            }
+            .sheet(isPresented: Binding(get: { show != nil && show != "viewer" }, set: { if !$0 { show = nil } })) { if let w = model.workspace { sheet(w) } }
+            .fullScreenCover(isPresented: Binding(get: { show == "viewer" }, set: { if !$0 { show = nil } })) {
+                if let w = model.workspace {
+                    let pictures = [Picture(attachmentId: "att-0", width: 1200, height: 900, caption: "Shelves on the left"), Picture(attachmentId: "att-1", width: 900, height: 1200)]
+                    PictureViewer(pictures: pictures, first: pictures[0], workspace: w, project: ProjectRef(machineId: "studio", projectId: "encore"))
+                }
+            }
+    }
+
+    @ViewBuilder private func sheet(_ w: Workspace) -> some View {
+        let p = ProjectRef(machineId: "studio", projectId: "pixel")
+        switch show {
+        case "report": ReportSheet(report: ReportRef(name: "opening-week", version: 2), workspace: w, project: p)
+        case "reportweb": ReportSheet(report: ReportRef(name: "board-page", version: 1), workspace: w, project: p)
+        case "reportgone": ReportSheet(report: ReportRef(name: "lost", version: 1), workspace: w, project: p)
+        case "diff": DiffScreen(title: "Round the total once", source: .pullRequest(PullRequestRef(repo: "roastery/till", number: 42)), workspace: w)
+        default: EmptyView()
+        }
+    }
+}

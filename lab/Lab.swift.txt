@@ -1,0 +1,85 @@
+import FleetdKit
+import SwiftUI
+
+// Throwaway: opens a made-up chat, scrolls it and times its frames. Never in the app.
+struct Lab: ViewModifier {
+    let model: AppModel
+    private var env: [String: String] { ProcessInfo.processInfo.environment }
+
+    func body(content: Content) -> some View {
+        content.task {
+            guard let hub = env["LAB_HUB"], let bot = env["LAB_BOT"] else { return }
+            await model.pair(.workspace(hub: hub, code: "ABCD-EFGH"))
+            NSLog("LAB paired %@", String(describing: model.pairing))
+            try? await Task.sleep(for: .seconds(1))
+            let t = CACurrentMediaTime()
+            model.go(to: ProjectRef(machineId: "studio", projectId: bot))
+            try? await Task.sleep(for: .seconds(Double(env["LAB_WAIT"] ?? "2.5")!))
+            _ = t
+            guard let scroll = Self.scroll() else { NSLog("LAB no scroll"); return }
+            if let y = env["LAB_UP"].flatMap(Double.init) {
+                for _ in 0..<4 { // lazy heights settle
+                    scroll.contentOffset.y = max(-scroll.adjustedContentInset.top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height - y)
+                    try? await Task.sleep(for: .seconds(0.3))
+                }
+            }
+            if env["LAB_MEASURE"] != nil { await Meter().run(scroll) }
+        }
+    }
+
+    static func scroll() -> UIScrollView? {
+        var best: UIScrollView?
+        func look(_ v: UIView) {
+            if let s = v as? UIScrollView, s.bounds.height > 400, s.contentSize.height > (best?.contentSize.height ?? 0) { best = s }
+            v.subviews.forEach(look)
+        }
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).forEach(look)
+        return best
+    }
+}
+
+@MainActor final class Meter: NSObject {
+    private var link: CADisplayLink?
+    private var scroll: UIScrollView!
+    private var last = 0.0, frames: [Double] = [], busy: [Double] = [], travelled = 0.0
+    private var done: CheckedContinuation<Void, Never>?
+    private var up = true
+    private let speed = 3000.0
+    private var turnStart = 0.0
+
+    func run(_ scroll: UIScrollView) async {
+        self.scroll = scroll
+        var began = 0.0
+        // Time the main thread is busy in each turn of its loop.
+        let start = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, -1_000_000) { _, _ in began = CACurrentMediaTime() }
+        let end = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 3_000_000) { _, _ in
+            if began > 0 { MainActor.assumeIsolated { self.busy.append(CACurrentMediaTime() - began) } }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), start, .commonModes)
+        CFRunLoopAddObserver(CFRunLoopGetMain(), end, .commonModes)
+        for pass in ["first pass up", "second pass down"] {
+            frames = []; busy = []; last = 0; travelled = 0; up = pass.contains("up")
+            await withCheckedContinuation { done = $0; link = CADisplayLink(target: self, selector: #selector(tick)); link!.add(to: .main, forMode: .common) }
+            let f = frames.sorted(), b = busy.sorted()
+            func p(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? 0 : a[min(a.count - 1, Int(Double(a.count) * q))] * 1000 }
+            NSLog("LAB %@: %d frames, %.0f points, frame p50 %.1f p95 %.1f p99 %.1f max %.1f ms, over 25 ms %d, over 50 ms %d; main thread per turn p50 %.1f p95 %.1f p99 %.1f max %.1f ms", pass, f.count, travelled, p(f, 0.5), p(f, 0.95), p(f, 0.99), p(f, 1), f.count { $0 > 0.025 }, f.count { $0 > 0.05 }, p(b, 0.5), p(b, 0.95), p(b, 0.99), p(b, 1))
+        }
+        var info = mach_task_basic_info(); var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / 4)
+        _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) } }
+        NSLog("LAB memory %d MB", Int(info.resident_size) >> 20)
+        NSLog("LAB finished")
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let now = link.timestamp
+        defer { last = now }
+        guard last > 0 else { return }
+        frames.append(now - last)
+        let top = -scroll.adjustedContentInset.top, bottom = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+        let step = speed / 60
+        let y = up ? max(top, scroll.contentOffset.y - step) : min(bottom, scroll.contentOffset.y + step)
+        travelled += step
+        scroll.contentOffset.y = y
+        if (up && y <= top) || (!up && y >= bottom) || travelled > 90_000 { link.invalidate(); done?.resume(); done = nil }
+    }
+}
