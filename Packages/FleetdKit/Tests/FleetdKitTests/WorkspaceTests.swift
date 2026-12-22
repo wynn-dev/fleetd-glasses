@@ -351,6 +351,27 @@ private func ids() -> () -> String {
         #expect(WaitingOnMe.derive(bots: [quiet], chats: [inventory: log], reads: [:], me: workspace.me, watched: inventory).inWords.isEmpty)
     }
 
+    /// What only the fleetd app takes is known from the chat's page, from what waits behind it, and from a read of a bot
+    /// whose chat isn't loaded. The chat's own copy wins.
+    @Test func openRequestsAreKnownHoweverTheyWereRead() throws {
+        func request(_ id: String, _ state: String = "open") throws -> ChatMessage {
+            try JSONDecoder().decode(ChatMessage.self, from: Data(#"{"messageId":"\#(id)","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":1,"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z","item":{"kind":"secret_request","state":"\#(state)"}}"#.utf8))
+        }
+        let state = try #require(workspace.bot(inventory)?.chat)
+        let read = WaitingOnMe.Read(state: state, revision: 0, messages: [try request("r1")])
+        func known(_ chats: [ProjectRef: ChatLog], revision: Int = 0) -> [String] {
+            WaitingOnMe.derive(bots: workspace.bots, chats: chats, reads: [inventory: read], revisions: [inventory: revision], me: workspace.me, watched: nil).requests.map(\.messageId)
+        }
+        #expect(known([:]) == ["r1"])
+        #expect(known([:], revision: 1).isEmpty)
+        var log = ChatLog()
+        log.waiting = [try request("r2")]
+        log.messages = [try request("r3")]
+        #expect(known([inventory: log]) == ["r1", "r2", "r3"])
+        log.messages = [try request("r1", "withdrawn"), try request("r2", "withdrawn")]
+        #expect(known([inventory: log]).isEmpty)
+    }
+
     /// Any change to a bot's messages counts, open chat or not: a dismissal needn't move its chat state.
     @Test func everyMessageChangeMovesTheBotsRevision() async throws {
         #expect(workspace.revisions[inventory] == nil)

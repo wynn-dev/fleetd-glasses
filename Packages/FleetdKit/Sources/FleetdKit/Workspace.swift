@@ -78,8 +78,8 @@ public struct ChatLog: Equatable, Sendable {
     /// The questions in it still to answer in words, oldest first.
     public var questionsInWords: [ChatMessage] { OpenAsks.inWords(known) }
 
-    /// The loaded messages with a sign-in, a code or an import that still waits for the fleetd app, oldest first.
-    public var handoffs: [ChatMessage] { messages.filter { $0.handoff?.isOpen == true } }
+    /// The sign-ins, codes and imports in it that still wait for the fleetd app, oldest first, however far back.
+    public var handoffs: [ChatMessage] { OpenAsks.requests(known) }
 
     /// The loaded messages, and what waits behind them.
     public var known: [ChatMessage] {

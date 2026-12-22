@@ -72,6 +72,11 @@ public enum OpenAsks {
             .map(\.1)
     }
 
+    /// The sign-ins, codes and imports still open: only the fleetd app takes them.
+    public static func requests(_ messages: [ChatMessage]) -> [ChatMessage] {
+        messages.filter { $0.handoff?.isOpen == true }
+    }
+
     /// The lead's messages asking for an answer in the person's own words, still unanswered, oldest first: a reply to
     /// the bubble answers it, and so does anything written after it that replies to no bubble (by the person it is
     /// for, when it names one). As the hub counts them, a plain question is one too, without the lead's mark.

@@ -239,6 +239,26 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         #expect(seqs(workspace) == [1])
     }
 
+    /// The same for one behind the loaded page: known, and gone once finished, on reconnecting or opening the chat again.
+    @Test(arguments: [true, false]) func aCodeFurtherBackSettlesToo(reconnects: Bool) async throws {
+        let workspace = launch()
+        hub.answer("chat_history", page(41...100, more: true))
+        hub.answer("chat_history", page([message(2, more: #","item":{"kind":"secret_request","state":"open","secureInput":{"signIn":{"fields":["otp"]}}}"#)]))
+        await workspace.open(bakery)
+        #expect(workspace.chats[bakery]?.handoffs.map(\.messageId) == ["m2"])
+        await workspace.close(bakery)
+        if reconnects {
+            hub.answer("chat_history", page([]))
+            workspace.apply(snapshot(lastSeqs: [bakery: 100]))
+        } else {
+            hub.answer("chat_history", page(41...100, more: true))
+            hub.answer("chat_history", page([]))
+            await workspace.open(bakery)
+        }
+        try await until("it is gone") { workspace.chats[bakery]?.handoffs.isEmpty == true }
+        #expect(seqs(workspace) == Array(41...100))
+    }
+
     // MARK: Paging
 
     @Test func dismissingAQuestionFurtherBackSkipsNothing() async throws {

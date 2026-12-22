@@ -5,7 +5,7 @@ import Testing
 @testable import FleetdGlasses
 
 /// A sign-in, a code or an import only the fleetd app may take: shown with where to finish it, on the glasses too, and
-/// nothing said to them answers it.
+/// nothing said to them answers it. A code by itself isn't sent; other words wait for a yes.
 @MainActor @Suite struct HandoffTests {
     private let inventory = ProjectRef(machineId: "devbox", projectId: "inventory")
 
@@ -18,57 +18,138 @@ import Testing
         #"{"messageId":"m1","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":1,"author":"lead","state":"final","createdAt":"2026-10-28T12:00:00Z",\#(fields)}"#
     }
 
-    @Test(arguments: asks, ["123456", "Tell inventory 123456"]) func theGlassesSayWhereToFinishItAndSendNothing(ask: (fields: String, first: String), said: String) async throws {
-        let (fields, first) = ask
-        let hub = FakeHub()
-        let workspace = Workspace(paired: PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme"), hub: hub)
-        workspace.apply(.snapshot(try JSONDecoder().decode(FleetSnapshot.self, from: fixture("snapshot"))))
-        let page = Data(#"{"messages":[\#(message(fields))],"moreBefore":false,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":1,"leadWorking":false,"needsYou":true}}"#.utf8)
-        for _ in 0..<2 { hub.answer("chat_history", page) }
-        await workspace.open(inventory)
+    private struct Talk {
+        let hub: FakeHub
+        let workspace: Workspace
+        let glasses: FakeGlasses
+        let voice: FakeVoice
+        /// The loop doesn't keep it.
+        let model: AppModel
+        let handsFree: HandsFree
 
-        let glasses = FakeGlasses()
-        let voice = FakeVoice(said: said)
-        let model = AppModel(store: MemoryCredentialStore(), glasses: glasses, voice: voice)
-        model.path = [inventory]
-        let handsFree = HandsFree(model: model, workspace: workspace)
-        defer { handsFree.close() }
-        handsFree.announce(try #require(workspace.chats[inventory]?.messages.first), from: try #require(workspace.bot(inventory)))
-        #expect(glasses.shown?.text.first == first)
+        var sent: [JSONValue?] {
+            hub.calls("chat_send").map { call in
+                guard case .object(let input) = call else { return nil }
+                return input["text"]
+            }
+        }
 
-        // What is said may be the code itself: it goes nowhere, and they hear where it belongs.
-        handsFree.talk()
-        for _ in 0..<200 where !voice.spoken.contains(where: { $0.hasPrefix("Not sent.") }) && hub.calls("chat_send").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(handsFree.pending == nil)
-        #expect(hub.calls("chat_send").isEmpty)
-        #expect(voice.spoken.last?.hasPrefix("Not sent. Finish this in the fleetd app first: ") == true)
+        /// Until what was said is refused, held or sent.
+        @MainActor func settled() async throws {
+            for _ in 0..<200 where handsFree.pending == nil && !voice.spoken.contains(where: { $0.hasPrefix("Not sent.") }) && sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        }
+
+        @MainActor func close() { handsFree.close() }
     }
 
-    /// The sign-in's browser ends while the code is being said: the request is withdrawn, and the code still goes nowhere.
-    @Test(arguments: asks, ["123456", "Tell inventory 123456"]) func aCodeSaidAsItsRequestClosesGoesNowhere(ask: (fields: String, first: String), said: String) async throws {
+    /// The chat with the request, and the person's voice. `behind`: the request is older than the page, so only what
+    /// waits holds it.
+    private func start(_ fields: String, said: String, behind: Bool = false, waits: Bool = false) async throws -> Talk {
         let hub = FakeHub()
         let workspace = Workspace(paired: PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme"), hub: hub)
         workspace.apply(.snapshot(try JSONDecoder().decode(FleetSnapshot.self, from: fixture("snapshot"))))
-        let page = Data(#"{"messages":[\#(message(ask.fields))],"moreBefore":false,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":1,"leadWorking":false,"needsYou":false}}"#.utf8)
-        for _ in 0..<2 { hub.answer("chat_history", page) }
+        func page(_ messages: String, more: Bool = false) -> Data {
+            Data(#"{"messages":[\#(messages)],"moreBefore":\#(more),"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":90,"leadWorking":false,"needsYou":false}}"#.utf8)
+        }
+        let newer = #"{"messageId":"m90","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":90,"author":"human","state":"final","createdAt":"2026-10-28T12:30:00Z","text":"Thanks"}"#
+        hub.answer("chat_history", page(behind ? newer : message(fields), more: behind))
+        hub.answer("chat_history", page(message(fields)))
         await workspace.open(inventory)
+        #expect(workspace.chats[inventory]?.messages.map(\.messageId) == [behind ? "m90" : "m1"])
+        #expect(workspace.chats[inventory]?.waiting.map(\.messageId) == ["m1"])
 
-        let voice = FakeVoice(said: said, waits: true)
-        let model = AppModel(store: MemoryCredentialStore(), glasses: FakeGlasses(), voice: voice)
+        let glasses = FakeGlasses()
+        let voice = FakeVoice(said: said, waits: waits)
+        let model = AppModel(store: MemoryCredentialStore(), glasses: glasses, voice: voice)
         model.path = [inventory]
-        let handsFree = HandsFree(model: model, workspace: workspace)
-        defer { handsFree.close() }
-        handsFree.talk()
-        for _ in 0..<200 where !voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
-        let closed = message(ask.fields.replacingOccurrences(of: #""state":"open""#, with: #""state":"withdrawn""#))
+        return Talk(hub: hub, workspace: workspace, glasses: glasses, voice: voice, model: model, handsFree: HandsFree(model: model, workspace: workspace))
+    }
+
+    /// The sign-in's browser ends, say: the request is withdrawn.
+    private func withdraw(_ fields: String, in workspace: Workspace) throws {
+        let closed = message(fields.replacingOccurrences(of: #""state":"open""#, with: #""state":"withdrawn""#))
         let event = #"{"seq":42,"type":"chat.message","at":"2026-10-28T12:01:00Z","data":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m1","seq":1,"author":"lead","state":"final","message":\#(closed)}}"#
         workspace.apply(.event(try JSONDecoder().decode(HubEvent.self, from: Data(event.utf8))))
         #expect(workspace.chats[inventory]?.handoffs.isEmpty == true)
-        handsFree.talk()
-        for _ in 0..<200 where !voice.spoken.contains(where: { $0.hasPrefix("Not sent.") }) && hub.calls("chat_send").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(handsFree.pending == nil)
-        #expect(hub.calls("chat_send").isEmpty)
-        #expect(voice.spoken.last?.hasPrefix("Not sent. This just closed: ") == true)
+    }
+
+    @Test(arguments: asks) func theGlassesSayWhereToFinishIt(fields: String, first: String) async throws {
+        let talk = try await start(fields, said: "")
+        defer { talk.close() }
+        talk.handsFree.announce(try #require(talk.workspace.chats[inventory]?.messages.first), from: try #require(talk.workspace.bot(inventory)))
+        #expect(talk.glasses.shown?.text.first == first)
+    }
+
+    nonisolated private static let codes = ["123456", "Tell inventory 123456", "four eight two nine one three", "Tell inventory A7K9Q2"]
+
+    /// It may be the secret itself: it goes nowhere, isn't shown, and they hear where it belongs. However far back the
+    /// request is.
+    @Test(arguments: codes, [false, true]) func aCodeGoesNowhere(said: String, behind: Bool) async throws {
+        for (fields, _) in Self.asks {
+            let talk = try await start(fields, said: said, behind: behind)
+            defer { talk.close() }
+            talk.handsFree.talk()
+            try await talk.settled()
+            #expect(talk.handsFree.pending == nil)
+            #expect(talk.sent.isEmpty)
+            #expect(talk.voice.spoken.last?.hasPrefix("Not sent. Finish this in the fleetd app first: ") == true)
+        }
+    }
+
+    /// The request is withdrawn while the code is being said: the code still goes nowhere.
+    @Test(arguments: codes, [false, true]) func aCodeSaidAsItsRequestClosesGoesNowhere(said: String, behind: Bool) async throws {
+        for (fields, _) in Self.asks {
+            let talk = try await start(fields, said: said, behind: behind, waits: true)
+            defer { talk.close() }
+            talk.handsFree.talk()
+            for _ in 0..<200 where !talk.voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
+            try withdraw(fields, in: talk.workspace)
+            talk.handsFree.talk()
+            try await talk.settled()
+            #expect(talk.handsFree.pending == nil)
+            #expect(talk.sent.isEmpty)
+            #expect(talk.voice.spoken.last?.hasPrefix("Not sent. This just closed: ") == true)
+        }
+    }
+
+    /// Anything else said meanwhile waits for a yes, then goes once, as a plain message that answers nothing. The same
+    /// when the request closes before they finish, or before they say yes.
+    @Test(arguments: [nil, "talking", "asked"], [true, false]) func wordsWaitForAYes(closes: String?, yes: Bool) async throws {
+        for (fields, _) in Self.asks {
+            let talk = try await start(fields, said: "Tell inventory check the shipment", behind: true, waits: true)
+            defer { talk.close() }
+            talk.handsFree.talk()
+            for _ in 0..<200 where !talk.voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
+            if closes == "talking" { try withdraw(fields, in: talk.workspace) }
+            talk.handsFree.talk()
+            try await talk.settled()
+            #expect(talk.handsFree.pending?.detail == "“Check the shipment”\nThis doesn't answer its request.")
+            #expect(talk.sent.isEmpty)
+
+            if closes == "asked" { try withdraw(fields, in: talk.workspace) }
+            if yes { await talk.handsFree.confirm() } else { talk.handsFree.cancelPending() }
+            #expect(talk.handsFree.pending == nil)
+            #expect(talk.sent == (yes ? [.string("Check the shipment")] : []))
+            if yes, case .object(let input) = try #require(talk.hub.calls("chat_send").first) { #expect(input["replyTo"] == nil) }
+            await talk.handsFree.confirm()
+            #expect(talk.sent.count == (yes ? 1 : 0))
+        }
+    }
+
+    /// A request come while words wait for a yes: they are asked about it before anything goes, and a code isn't sent.
+    @Test(arguments: ["Run one", "123456"]) func aRequestComeSinceIsAskedAbout(said: String) async throws {
+        let question = #""text":"Which shelf?","parts":[{"start":0,"end":12,"block":{"v":1,"kind":"ask","question":"Which shelf?","options":["Left","Right"]}}]"#
+        let talk = try await start(question, said: said)
+        defer { talk.close() }
+        talk.handsFree.talk()
+        try await talk.settled()
+        #expect(talk.handsFree.pending?.detail == "“\(said)”\nThis answers its question.")
+        let request = message(Self.asks[0].0).replacingOccurrences(of: #""messageId":"m1""#, with: #""messageId":"m91""#).replacingOccurrences(of: #""seq":1,"#, with: #""seq":91,"#)
+        let event = #"{"seq":42,"type":"chat.message","at":"2026-10-28T12:31:00Z","data":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m91","seq":91,"author":"lead","state":"final","message":\#(request)}}"#
+        talk.workspace.apply(.event(try JSONDecoder().decode(HubEvent.self, from: Data(event.utf8))))
+        await talk.handsFree.confirm()
+        #expect(talk.sent.isEmpty)
+        #expect(talk.handsFree.pending?.detail == (said == "123456" ? nil : "“\(said)”\nThis answers its question.\nThis doesn't answer its request."))
     }
 
     @Test(arguments: asks) func theChatShowsItOnlyWhileItIsOpen(fields: String, first: String) throws {
