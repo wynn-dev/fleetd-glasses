@@ -80,7 +80,7 @@ import Testing
         #expect(talk.glasses.shown?.text.first == first)
     }
 
-    nonisolated private static let codes = ["123456", "Tell inventory 123456", "four eight two nine one three", "Tell inventory A7K9Q2"]
+    nonisolated private static let codes = ["123456", "Tell inventory 123456", "four eight two nine one three", "Tell inventory A7K9Q2", "Tell inventory A7 K9 Q2"]
 
     /// It may be the secret itself: it goes nowhere, isn't shown, and they hear where it belongs. However far back the
     /// request is.
@@ -134,6 +134,73 @@ import Testing
             await talk.handsFree.confirm()
             #expect(talk.sent.count == (yes ? 1 : 0))
         }
+    }
+
+    /// What waits at Docs, as the hub has it now.
+    private final class Waits: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held: [Any]?
+        init(_ held: [Any]?) { self.held = held }
+        var messages: [Any]? {
+            get { lock.withLock { held } }
+            set { lock.withLock { held = newValue } }
+        }
+    }
+
+    /// The import waits in a chat never opened: found though the workspace never marked that bot as waiting, or no
+    /// longer does as someone wrote there meanwhile. What can't be read may be open.
+    @Test(arguments: ["unmarked", "written", "closed", "unreachable"], ["Tell docs 123456", "Tell docs A7 K9 Q2", "Tell docs check the shipment"])
+    func aRequestInAChatNotOpenedCounts(how: String, said: String) async throws {
+        let docs = message(Self.asks[1].0).replacingOccurrences(of: #""projectId":"inventory""#, with: #""projectId":"docs""#)
+        let waits = Waits(how == "unreachable" ? nil : [try JSONSerialization.jsonObject(with: Data(docs.utf8))])
+        let state: [String: Any] = ["projectRef": ["machineId": "devbox", "projectId": "docs"], "lastSeq": 4, "leadWorking": false, "needsYou": false]
+        nonisolated(unsafe) let page = state
+        @Sendable func isDocs(_ input: JSONValue) -> Bool {
+            guard case .object(let input) = input, case .object(let ref)? = input["projectRef"] else { return false }
+            return ref["projectId"] == .string("docs")
+        }
+        let hub = FakeHub { tool, input in
+            tool == "chat_history" && isDocs(input) ? waits.messages.map { ["messages": $0, "moreBefore": false, "state": page] as [String: Any] } : nil
+        }
+        let workspace = Workspace(paired: PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme"), hub: hub)
+        workspace.apply(.snapshot(try JSONDecoder().decode(FleetSnapshot.self, from: fixture("snapshot"))))
+        func event(_ type: String, _ data: String) throws {
+            workspace.apply(.event(try JSONDecoder().decode(HubEvent.self, from: Data(#"{"seq":42,"type":"\#(type)","at":"2026-10-28T12:01:00Z","data":\#(data)}"#.utf8))))
+        }
+        func marked(_ needsYou: Bool, seq: Int) throws {
+            try event("chat.waiting", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"lastSeq":\#(seq),"leadWorking":false,"needsYou":\#(needsYou)}"#)
+        }
+        let known = how == "written" || how == "closed"
+        if known { try marked(true, seq: 3) }
+
+        let voice = FakeVoice(said: said, waits: true)
+        let model = AppModel(store: MemoryCredentialStore(), glasses: FakeGlasses(), voice: voice)
+        let talk = Talk(hub: hub, workspace: workspace, glasses: FakeGlasses(), voice: voice, model: model, handsFree: HandsFree(model: model, workspace: workspace))
+        defer { talk.close() }
+        if known {
+            for _ in 0..<200 where !hub.calls("chat_history").contains(where: isDocs) { try await Task.sleep(for: .milliseconds(10)) }
+            try await Task.sleep(for: .milliseconds(50))
+            try event("chat.message", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"messageId":"m4","seq":4,"author":"human","state":"final"}"#)
+            try marked(false, seq: 4)
+        }
+        talk.handsFree.talk()
+        for _ in 0..<200 where !voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
+        if how == "closed" {
+            waits.messages = []
+            try event("chat.message", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"messageId":"m1","seq":1,"author":"lead","state":"final"}"#)
+        }
+        talk.handsFree.talk()
+        try await talk.settled()
+        #expect(talk.sent.isEmpty)
+        guard said.contains("shipment") else {
+            #expect(talk.handsFree.pending == nil)
+            let why = ["closed": "Not sent. This just closed: ", "unreachable": "Not sent. Couldn't check "][how] ?? "Not sent. Finish this in the fleetd app first: "
+            #expect(voice.spoken.last?.hasPrefix(why) == true, "\(voice.spoken)")
+            return
+        }
+        #expect(talk.handsFree.pending?.detail == "“Check the shipment”\n" + (how == "unreachable" ? "It may have a question waiting: this would answer it." : "This doesn't answer its request."))
+        await talk.handsFree.confirm()
+        #expect(talk.sent == [.string("Check the shipment")])
     }
 
     /// A request come while words wait for a yes: they are asked about it before anything goes, and a code isn't sent.

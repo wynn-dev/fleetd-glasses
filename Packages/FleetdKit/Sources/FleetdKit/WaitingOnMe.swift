@@ -36,6 +36,9 @@ public struct WaitingOnMe: Equatable, Sendable {
     /// The sign-ins, codes and imports open in any chat, as far as they are known. A message answers none, but what is
     /// said may be meant for one: a teammate's too, as everyone in its chat sees and hears it.
     public let requests: [ChatMessage]
+    /// Bots whose `requests` may be out of date or missing: only a read at their state now, or the chat on screen, tells
+    /// for sure. The workspace doesn't mark every bot with one open as waiting on the person.
+    public let unread: Set<ProjectRef>
     /// Bots waiting on this person whose asks aren't known: a read not made yet, out of date or failed, the chat on
     /// screen still loading, and something addressed to someone while who this person is isn't known. Unknown, not closed.
     public let checking: [ProjectRef]
@@ -53,6 +56,7 @@ public struct WaitingOnMe: Equatable, Sendable {
         var asks: [OpenAsk] = []
         var inWords: [ChatMessage] = []
         var requests: [ChatMessage] = []
+        var unread: Set<ProjectRef> = []
         var checking: [ProjectRef] = []
         func take(_ open: [OpenAsk], _ questions: [ChatMessage], from bot: Bot) {
             asks += open.filter { $0.isFor(me) }
@@ -61,11 +65,16 @@ public struct WaitingOnMe: Equatable, Sendable {
             if me == nil, open.contains(where: { $0.for != nil }) || questions.contains(where: { $0.for != nil }) { checking.append(bot.ref) }
         }
         for bot in bots {
-            let read = reads[bot.ref].flatMap { $0.state == bot.chat && $0.revision == revisions[bot.ref, default: 0] ? $0 : nil }
-            // The chat's own copy is the newer one.
-            let loaded = Set((chats[bot.ref]?.known ?? []).map(\.messageId))
-            requests += (read?.requests ?? []).filter { !loaded.contains($0.messageId) } + (chats[bot.ref]?.handoffs ?? [])
-            if bot.ref == watched, let log = chats[bot.ref], !log.loading, log.error == nil, log.waitingRead {
+            let last = reads[bot.ref]
+            let read = last.flatMap { $0.state == bot.chat && $0.revision == revisions[bot.ref, default: 0] ? $0 : nil }
+            let log = chats[bot.ref]
+            // The chat's own copy is the newer one. Without it, those last read count until they are read again.
+            let loaded = Set((log?.known ?? []).map(\.messageId))
+            let told = (log?.waitingRead == true ? read : last)?.requests ?? []
+            requests += told.filter { !loaded.contains($0.messageId) } + (log?.handoffs ?? [])
+            let onScreen = bot.ref == watched && log?.loading == false && log?.error == nil && log?.waitingRead == true
+            if !onScreen, read?.asks == nil { unread.insert(bot.ref) }
+            if onScreen, let log {
                 // Questions in words only while the hub says something waits: it knows best what still needs an answer.
                 take(log.openAsks, bot.activity == .needsYou ? log.questionsInWords : [], from: bot)
             } else if bot.activity == .needsYou {
@@ -83,6 +92,6 @@ public struct WaitingOnMe: Equatable, Sendable {
             if when != other { return when < other }
             return a.offset < b.offset
         }
-        return WaitingOnMe(asks: ordered.map(\.element), inWords: inWords, requests: requests, checking: checking)
+        return WaitingOnMe(asks: ordered.map(\.element), inWords: inWords, requests: requests, unread: unread, checking: checking)
     }
 }

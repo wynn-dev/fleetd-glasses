@@ -309,6 +309,9 @@ final class HandsFree {
         switch intent {
         case .send(let text, let name):
             guard let bot = target(named: name, addressee) else { return }
+            await check(bot)
+            guard live else { return }
+            let now = waiting
             model.go(to: bot.ref)
             if refuses(text, to: bot.ref, named: bot.title, now, beside: beside) { return }
             // Any message to a lead answers the question it has waiting: so it needs a yes, like any other answer, and
@@ -336,7 +339,11 @@ final class HandsFree {
             report("There is no option \(number).", speak: true)
         case .snapshot(let caption, let name):
             guard let bot = target(named: name, addressee) else { return }
-            if let caption, refuses(caption, to: bot.ref, named: bot.title, now, beside: beside) { return }
+            if let caption, SpokenCode.isAll(caption) {
+                await check(bot)
+                guard live else { return }
+                if refuses(caption, to: bot.ref, named: bot.title, waiting, beside: beside) { return }
+            }
             await snapshot(caption: caption, for: bot)
         case .repeatLast:
             if !voice.repeatLast() { report("Nothing to repeat yet.", speak: true) }
@@ -357,10 +364,12 @@ final class HandsFree {
         guard SpokenCode.isAll(said) else { return false }
         func last(_ requests: [ChatMessage]) -> Handoff? { requests.last { $0.projectRef == ref }?.handoff }
         // While what waits is being read again, the one open as they began may well still be.
-        if let open = last(now.requests) ?? (now.checking.contains(ref) ? last(beside) : nil) {
+        if let open = last(now.requests) ?? (now.unread.contains(ref) ? last(beside) : nil) {
             report("Not sent. Finish this in the fleetd app first: \(open.title).", speak: true, on: bot)
         } else if let closed = last(beside) {
             report("Not sent. This just closed: \(closed.title).", speak: true, on: bot)
+        } else if now.unread.contains(ref) {
+            report("Not sent. Couldn't check what it waits for: try again in a moment.", speak: true, on: bot)
         } else {
             return false
         }
@@ -424,7 +433,7 @@ final class HandsFree {
             guard ask.project == ref, case .question = ask.kind else { return false }
             return true
         }
-        let unknown = now.checking.contains(ref)
+        let unknown = now.checking.contains(ref) || now.unread.contains(ref)
         let inWords = now.inWords.filter { $0.projectRef == ref }
         return Answered(questions: Set(questions.map(\.id) + inWords.map(\.id)), requests: Set((now.requests + beside).filter { $0.projectRef == ref }.map(\.id)), unknown: unknown, revision: unknown ? workspace?.revisions[ref, default: 0] : nil)
     }
@@ -558,6 +567,8 @@ final class HandsFree {
             }
         case .message(let text, let ref, let answering):
             // A question or a request come, or found, since the person was asked: they say yes to what waits now.
+            if let bot = workspace.bot(ref) { await check(bot) }
+            guard live else { return }
             let waiting = waiting
             if refuses(text, to: ref, named: confirmation.bot, waiting) { return }
             let now = answered(by: ref, waiting)
@@ -814,12 +825,38 @@ final class HandsFree {
                 let messages = await workspace.readWaiting(ref)
                 guard live else { return }
                 reading.remove(ref)
-                // At the state and revision from before the read: a change during it leaves it out of date.
-                reads[ref] = WaitingOnMe.Read(state: state, revision: revision, messages: messages)
+                keep(messages, of: ref, state: state, revision: revision)
                 refresh()
                 // Whose they are is asked again too, if that failed.
                 if workspace.me == nil { await workspace.readMe() }
             }
+        }
+    }
+
+    /// What was read, at the state and revision from before the read: a change during it leaves it out of date. The
+    /// requests known before stay when it failed.
+    private func keep(_ messages: [ChatMessage]?, of ref: ProjectRef, state: ProjectChatState?, revision: Int) {
+        // One begun earlier and finished later says nothing new.
+        if let newer = reads[ref], newer.revision > revision { return }
+        reads[ref] = messages.map { WaitingOnMe.Read(state: state, revision: revision, messages: $0) }
+            ?? WaitingOnMe.Read(state: state, revision: revision, asks: nil, requests: reads[ref]?.requests ?? [])
+    }
+
+    /// Before words go to a bot whose sign-ins, codes and imports aren't known for sure, they are read: what was said
+    /// may be meant for one. Read again when something is written there meanwhile; a failed read leaves it unknown.
+    private func check(_ bot: Bot) async {
+        guard let workspace, waiting.unread.contains(bot.ref) else { return }
+        let wasBusy = busy
+        busy = true
+        defer { busy = wasBusy }
+        show(Moment(bot: bot.title, heading: "Checking", words: "", working: true))
+        for _ in 0..<3 where waiting.unread.contains(bot.ref) {
+            let state = workspace.bot(bot.ref)?.chat
+            let revision = workspace.revisions[bot.ref, default: 0]
+            let messages = await workspace.readWaiting(bot.ref)
+            guard live else { return }
+            keep(messages, of: bot.ref, state: state, revision: revision)
+            if messages == nil { return }
         }
     }
 
@@ -831,7 +868,8 @@ final class HandsFree {
         defer { render() }
         guard let workspace else { return }
         let now = waiting
-        read(now.checking)
+        // A request known somewhere is kept up to date, so what closes it as the person talks is noticed.
+        read(now.checking + now.unread.filter { ref in now.requests.contains { $0.projectRef == ref } })
         guard pending == nil, !listening, !busy else { return }
         if !browsing {
             let replies = unheard

@@ -363,13 +363,24 @@ private func ids() -> () -> String {
             WaitingOnMe.derive(bots: workspace.bots, chats: chats, reads: [inventory: read], revisions: [inventory: revision], me: workspace.me, watched: nil).requests.map(\.messageId)
         }
         #expect(known([:]) == ["r1"])
-        #expect(known([:], revision: 1).isEmpty)
+        // Something was written there since: it may still be open, whatever the chat state says, until read again.
+        #expect(known([:], revision: 1) == ["r1"])
+        func unread(_ reads: [ProjectRef: WaitingOnMe.Read], revision: Int = 0) -> Bool {
+            WaitingOnMe.derive(bots: workspace.bots, chats: [:], reads: reads, revisions: [inventory: revision], me: workspace.me, watched: nil).unread.contains(inventory)
+        }
+        #expect(!unread([inventory: read]))
+        #expect(unread([inventory: read], revision: 1))
+        #expect(unread([:]))
+        #expect(unread([inventory: .init(state: state, revision: 0, messages: nil)]))
         var log = ChatLog()
         log.waiting = [try request("r2")]
         log.messages = [try request("r3")]
         #expect(known([inventory: log]) == ["r1", "r2", "r3"])
         log.messages = [try request("r1", "withdrawn"), try request("r2", "withdrawn")]
         #expect(known([inventory: log]).isEmpty)
+        // Gone from the chat, which was read since: an older read doesn't bring it back.
+        (log.messages, log.waiting, log.waitingRead) = ([], [], true)
+        #expect(known([inventory: log], revision: 1).isEmpty)
     }
 
     /// Any change to a bot's messages counts, open chat or not: a dismissal needn't move its chat state.
