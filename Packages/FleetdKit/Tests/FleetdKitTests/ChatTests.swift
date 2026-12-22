@@ -494,6 +494,24 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         #expect(workspace.chats[bakery]?.outgoing.isEmpty == true && workspace.openAsks(bakery).isEmpty)
     }
 
+    /// A question ending in code, and one only the workspace counts as such.
+    @Test(arguments: ["Should the prompt say `Continue?`", "Tell me which oven to use."])
+    func whatWasSaidOfflineAnswersNoneInWordsEither(question: String) async throws {
+        let workspace = launch()
+        hub.answer("chat_history", page([message(1)]))
+        hub.answer("chat_history", page([]))
+        await workspace.open(bakery)
+        hub.fail("chat_send", offline)
+        _ = await workspace.send("Turn it off", to: bakery)
+        for _ in 0..<2 {
+            hub.answer("chat_history", page([message(1), message(2, "lead", question)]))
+            hub.answer("chat_history", page([message(2, "lead", question)]))
+        }
+        workspace.apply(snapshot(lastSeqs: [bakery: 1]))
+        try await until("it is held") { workspace.chats[bakery]?.outgoing.first?.failure != nil }
+        #expect(hub.calls("chat_send").count == 1, "no one said yes to answering it")
+    }
+
     @Test func whatWasSaidOfflineGoesWhenNothingNewIsAsked() async throws {
         let workspace = launch()
         hub.answer("chat_history", page([question(1)]))

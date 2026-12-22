@@ -617,12 +617,14 @@ public final class Workspace {
         }
     }
 
-    /// The questions a plain message to a bot answers, as far as they are known here.
+    /// The messages with a question a plain message to a bot answers, as far as they are known here: those the workspace
+    /// says are waiting too, so none is missed for how it is written.
     private func questions(_ ref: ProjectRef) -> Set<String> {
         guard let log = chats[ref] else { return [] }
         func mine(_ person: PersonRef?) -> Bool { person == nil || me == nil || person?.personId == me }
         let cards = log.openAsks.filter { if case .question = $0.kind { mine($0.for) } else { false } }
-        return Set(cards.map(\.id) + log.questionsInWords.filter { mine($0.for) }.map(\.messageId))
+        let words = log.questionsInWords + log.waiting.filter { $0.author == "lead" && $0.item == nil }
+        return Set(cards.map(\.messageId) + words.filter { mine($0.for) }.map(\.messageId))
     }
 
     /// Whether a bot asked something since: read from the workspace first when the link was down meanwhile.

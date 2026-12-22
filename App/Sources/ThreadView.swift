@@ -27,7 +27,7 @@ struct ThreadView: View {
     var body: some View {
         let log = log
         let rows = ThreadRow.rows(of: log, in: ref, me: workspace.me, note: note)
-        let newest = rows.last { $0.message != nil }
+        let newest = rows.last { $0.message != nil && $0.sending == nil }
         let sent = replied.flatMap { id in rows.last { $0.id == id } }
         let failed = if case .failed? = sent?.sending { true } else { false }
         GeometryReader { box in
@@ -54,13 +54,14 @@ struct ThreadView: View {
             await workspace.loadOlder(ref)
         }
         .onChange(of: newest) { old, new in
-            guard let old, let new, old.id != new.id else { return }
+            guard let old, let new, old.id != new.id, !following, new.message?.author != "human" else { return }
+            (unseen, replied) = (true, nil)
+        }
+        .onChange(of: log.outgoing.map(\.id)) { old, new in
+            // Only what was just sent: one that failed before is the last here again once those after it went.
+            guard let id = new.last, !old.contains(id), let sent = log.outgoing.last else { return }
             // A reply from further up goes in below and leaves the reader there, to answer the next one too.
-            if new.sending != nil {
-                if following || new.message?.replyTo == nil { scroller.toEnd() } else { replied = new.id }
-            } else if !following, new.message?.author != "human" {
-                (unseen, replied) = (true, nil)
-            }
+            if following || sent.reply == nil { scroller.toEnd() } else { replied = id }
         }
         .overlay(alignment: .bottomTrailing) {
             if far || unseen || sent != nil {

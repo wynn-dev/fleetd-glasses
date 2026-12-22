@@ -241,7 +241,7 @@ extension ThreadScrollTests {
                 let older = input["before"] != nil, waiting = input["waiting"] != nil
                 return ["messages": waiting ? [] : (older ? 1...40 : 41...100).map { Self.said($0) }, "moreBefore": !older && !waiting, "moreAfter": false, "state": ["projectRef": ["machineId": "devbox", "projectId": "cafe"], "lastSeq": 100, "leadWorking": false, "needsYou": false]]
             case "chat_send":
-                guard case .string(let text)? = input["text"], case .string(let id)? = input["clientRequestId"] else { return nil }
+                guard case .string(let text)? = input["text"], text != "Refused", case .string(let id)? = input["clientRequestId"] else { return nil }
                 return ["message": Self.said(text.hasSuffix("First") ? 101 : text.hasSuffix("Second") ? 102 : 103, "human", text).merging(text.hasPrefix(">") ? ["clientRequestId": "key_1:\(id)", "replyTo": ["messageId": "m60", "part": 0]] : ["clientRequestId": "key_1:\(id)"]) { $1 }]
             default: return nil
             }
@@ -316,6 +316,30 @@ extension ThreadScrollTests {
 
         reader.workspace.send(Draft(text: "Third"), to: cafe)
         try await eventually("any other message goes down") { thread.place.atEnd }
+    }
+
+    @Test func aFailedMessageLeftInTheThreadDoesntPullTheReaderDown() async throws {
+        let reader = try await Reader()
+        await reader.workspace.open(cafe)
+        try await eventually("the messages are there") { reader.thread?.rows.isEmpty == false }
+        let thread = try #require(reader.thread)
+        func failed() -> Bool { thread.rows.contains { if case .failed? = $0.sending { true } else { false } } }
+        reader.workspace.send(Draft(text: "Refused"), to: cafe)
+        try await eventually("it failed") { failed() }
+
+        try reader.toTop()
+        try await eventually("the older messages are read") { reader.workspace.chats[cafe]?.messages.first?.seq == 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        let row = "m45", before = try #require(thread.frame(of: row)).minY - thread.scroll.contentOffset.y
+        reader.workspace.send(Draft(text: "Second", reply: Reply(to: ChatReplyTo(messageId: "m60", part: 0), quote: "Message 60")), to: cafe)
+        // Once it went, the failed one is the last in the thread again.
+        try await eventually("the reply went") { thread.rows.contains { $0.message?.ownWords == "Second" && $0.sending == nil } }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(failed() && !thread.place.atEnd)
+        #expect(try abs(#require(thread.frame(of: row)).minY - thread.scroll.contentOffset.y - before) < 1, "nothing moved")
+
+        reader.workspace.send(Draft(text: "Third"), to: cafe)
+        try await eventually("a new message still goes down") { thread.place.atEnd }
     }
 }
 

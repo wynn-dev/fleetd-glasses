@@ -109,7 +109,7 @@ extension ChatMessage {
     /// None beside a card with options, which is what's asked then.
     var questionsInWords: Set<Int> {
         guard author == "lead", isFinal, history == nil, item == nil else { return [] }
-        func asks(_ words: String) -> Bool { words.contains(/\?+["'”’)\]*_]*(\s|$)/) }
+        func asks(_ words: String) -> Bool { words.contains(/\?+["'”’)\]*_`]*(\s|$)/) }
         guard let parts, !parts.isEmpty else { return asks(text) ? [0] : [] }
         if parts.contains(where: { if case .ask? = $0.block { true } else { false } }) { return [] }
         return Set(parts.indices.filter { parts[$0].block == nil && parts[$0].reply != "info" && (parts[$0].reply == "ask" || asks(words(of: parts[$0]))) })
