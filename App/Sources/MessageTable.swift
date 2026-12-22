@@ -135,11 +135,12 @@ struct TableLayout: Layout {
         return Cache(widths: widths, heights: heights)
     }
 
-    /// Natural widths up to `widest`; when they are over the room, the widest give way until all fit, but none under
+    /// Natural widths up to `widest`, spread evenly over the room they leave; when they are over it, the widest give way until all fit, but none under
     /// 88 points, where words start to break: past that, the table scrolls.
     static func widths(_ natural: [CGFloat], room: CGFloat, widest: CGFloat) -> [CGFloat] {
         let capped = natural.map { min($0, widest) }
-        guard capped.reduce(0, +) > room else { return capped }
+        let spare = room - capped.reduce(0, +)
+        guard spare < 0 else { return capped.map { $0 + (spare / CGFloat(max(1, natural.count))).rounded(.down) } }
         var low: CGFloat = 88, high = widest
         guard capped.map({ min($0, low) }).reduce(0, +) <= room else { return capped }
         for _ in 0..<12 {

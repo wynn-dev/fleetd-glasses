@@ -7,6 +7,7 @@ struct ChartCard: View {
     let chart: FleetdKit.Chart
     @State private var picked: Int?
     @State private var numbers = false
+    @ScaledMetric(relativeTo: .caption2) private var scale = 1.0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -18,10 +19,10 @@ struct ChartCard: View {
                 Spacer(minLength: 0)
                 CardButton(icon: "tablecells", label: "Show the numbers") { numbers = true }
             }
-            if chart.runsDown {
+            if chart.runsDown(at: scale) {
                 ChartRows(chart: chart)
             } else {
-                ChartPlot(chart: chart, picked: $picked)
+                ChartPlot(chart: chart, ticks: chart.ticks(at: scale), picked: $picked)
                     .frame(height: 190)
             }
             if chart.series.count > 1 { ChartLegend(chart: chart, picked: picked) }
@@ -72,21 +73,23 @@ extension FleetdKit.Chart {
     }
 
     /// Bars whose labels an axis has no room for (names, not dates) run down the page instead, each under its label.
-    var runsDown: Bool {
+    /// `scale` is how much larger than usual the person reads.
+    func runsDown(at scale: Double = 1) -> Bool {
         guard form == .bar, !stacked, x.count <= 12, series.allSatisfy({ $0.values.allSatisfy { ($0 ?? 0) >= 0 } }) else { return false }
-        return sideways || (!labelsFit && longest > 3 && !x.contains { $0.contains(where: \.isNumber) })
+        return sideways || (!labelsFit(scale) && longest > 3 && !x.contains { $0.contains(where: \.isNumber) })
     }
 
     private var longest: Int { x.map(\.count).max() ?? 0 }
 
     /// Five full weekdays, or seven short ones, are about as much as a phone fits side by side.
-    private var labelsFit: Bool { x.count * (longest + 3) <= 60 }
+    private func labelsFit(_ scale: Double) -> Bool { Double(x.count * (longest + 3)) * scale <= 60 }
 
     /// The labels an axis has room for, evenly apart, the first always one of them.
-    func ticks(most: Int = 5) -> [Int] {
-        guard !labelsFit else { return Array(x.indices) }
+    func ticks(at scale: Double = 1) -> [Int] {
+        guard !labelsFit(scale) else { return Array(x.indices) }
         // Long labels need more room each.
-        let count = longest > 24 ? 1 : longest > 15 ? 2 : longest > 9 ? 3 : longest > 6 ? 4 : most
+        let usual = longest > 24 ? 1 : longest > 15 ? 2 : longest > 9 ? 3 : longest > 6 ? 4 : 5
+        let count = max(1, Int(Double(usual) / max(1, scale)))
         let step = Int((Double(x.count) / Double(count)).rounded(.up))
         return Array(stride(from: 0, to: x.count, by: step))
     }
@@ -104,6 +107,7 @@ enum ChartPalette {
 
 private struct ChartPlot: View {
     let chart: FleetdKit.Chart
+    let ticks: [Int]
     @Binding var picked: Int?
 
     private struct Mark: Identifiable {
@@ -128,7 +132,6 @@ private struct ChartPlot: View {
     }
 
     var body: some View {
-        let ticks = chart.ticks()
         Charts.Chart {
             if let picked {
                 RuleMark(x: .value("", Double(picked)))
@@ -240,6 +243,7 @@ private struct ChartPlot: View {
 /// Bars down the page: a label, its bars at their share of the longest, and their numbers.
 private struct ChartRows: View {
     let chart: FleetdKit.Chart
+    @ScaledMetric(relativeTo: .caption) private var number = 64.0
 
     var body: some View {
         let top = max(chart.series.flatMap(\.values).compactMap(\.self).max() ?? 0, .leastNonzeroMagnitude)
@@ -247,7 +251,7 @@ private struct ChartRows: View {
             ForEach(chart.x.indices, id: \.self) { x in
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(chart.x[x]).foregroundStyle(Theme.label).lineLimit(1)
+                        Text(chart.x[x]).foregroundStyle(Theme.label).lineLimit(2)
                         Spacer(minLength: 8)
                         if chart.series.count == 1 { Text(chart.reading(chart.series[0].values[x])).foregroundStyle(Theme.secondary).monospacedDigit() }
                     }
@@ -257,7 +261,7 @@ private struct ChartRows: View {
                             Share(of: (chart.series[at].values[x] ?? 0) / top, color: ChartPalette.color(at))
                             if chart.series.count > 1 {
                                 Text(chart.reading(chart.series[at].values[x])).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
-                                    .frame(width: 64, alignment: .trailing)
+                                    .frame(width: number, alignment: .trailing)
                             }
                         }
                     }

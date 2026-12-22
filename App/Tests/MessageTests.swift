@@ -45,8 +45,8 @@ import Testing
 
     // MARK: Tables
 
-    @Test func columnsKeepTheirWidthWhileTheyFit() {
-        #expect(TableLayout.widths([60, 80, 40], room: 300, widest: 200) == [60, 80, 40])
+    @Test func columnsThatFitShareTheRoomLeft() {
+        #expect(TableLayout.widths([60, 80, 40], room: 300, widest: 200) == [100, 120, 80])
     }
 
     @Test func theWidestColumnGivesWayFirst() {
@@ -70,19 +70,21 @@ import Testing
     }
 
     @Test func longNamesRunDownThePageAndDatesDoNot() {
-        #expect(bars(["Longer opening hours", "Oat milk by default", "More seats outside", "Loyalty card"]).runsDown)
-        #expect(bars(["Longer opening hours", "Oat milk by default", "More seats outside"]).runsDown)
-        #expect(!bars(["Mon", "Tue", "Wed"]).runsDown)
-        #expect(!bars(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]).runsDown)
-        #expect(!bars(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]).runsDown)
-        #expect(!bars((1...31).map { "December \($0)" }).runsDown)
-        #expect(bars(["Mon", "Tue"], sideways: true).runsDown)
-        #expect(!bars(["Mon", "Tue"], [1, -2], sideways: true).runsDown)
+        #expect(bars(["Longer opening hours", "Oat milk by default", "More seats outside", "Loyalty card"]).runsDown())
+        #expect(bars(["Longer opening hours", "Oat milk by default", "More seats outside"]).runsDown())
+        #expect(!bars(["Mon", "Tue", "Wed"]).runsDown())
+        #expect(!bars(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]).runsDown())
+        #expect(!bars(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]).runsDown())
+        #expect(!bars((1...31).map { "December \($0)" }).runsDown())
+        #expect(bars(["Mon", "Tue"], sideways: true).runsDown())
+        #expect(!bars(["Mon", "Tue"], [1, -2], sideways: true).runsDown())
     }
 
     @Test func anAxisLabelsOnlyWhatItHasRoomFor() {
         #expect(bars(["A", "B", "C"]).ticks() == [0, 1, 2])
         #expect(bars(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]).ticks().count == 7)
+        // Large text has room for fewer.
+        #expect(bars((1...14).map { "Dec \($0)" }).ticks(at: 1.8).count == 2)
         #expect(bars((1...400).map(String.init)).ticks().count <= 5)
         #expect(bars((1...30).map { "December \($0)" }).ticks().count <= 3)
     }
