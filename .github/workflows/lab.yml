@@ -1,6 +1,8 @@
 name: Lab
 on: { push: { branches: ['fleetd/*-2'] } }
-concurrency: { group: lab-${{ github.ref }}, cancel-in-progress: true }
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
 permissions: { contents: read }
 jobs:
   lab:
@@ -8,7 +10,6 @@ jobs:
       fail-fast: false
       matrix:
         what: [after, before, measure]
-    if: true
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -29,4 +30,7 @@ jobs:
           esac
       - if: steps.want.outputs.go
         uses: actions/upload-artifact@v4
-        with: { name: "${{ matrix.what }}", path: lab/out, retention-days: 3 }
+        with:
+          name: ${{ matrix.what }}
+          path: lab/out
+          retention-days: 3
