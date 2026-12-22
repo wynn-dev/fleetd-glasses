@@ -75,7 +75,11 @@ struct BotsView: View {
         .confirmationDialog("Disconnect from \(workspace.paired.hubName)?", isPresented: $confirmingUnpair, titleVisibility: .visible) {
             Button("Disconnect", role: .destructive) { model.unpair() }
         } message: {
-            Text("This iPhone forgets the workspace's key. Pair again with a new code to come back.")
+            if workspace.paired.cloud == true {
+                Text("This iPhone forgets your fleetd cloud keys. Scan a new code to sign in again.")
+            } else {
+                Text("This iPhone forgets the workspace's key. Pair again with a new code to come back.")
+            }
         }
     }
 

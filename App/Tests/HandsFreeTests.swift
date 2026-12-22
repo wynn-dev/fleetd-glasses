@@ -54,7 +54,7 @@ import Testing
 
         let glasses = FakeGlasses()
         let voice = FakeVoice(said: row.said)
-        let model = AppModel(store: NoStore(), glasses: glasses, voice: voice)
+        let model = AppModel(store: MemoryCredentialStore(), glasses: glasses, voice: voice)
         model.path = [inventory]
         let handsFree = HandsFree(model: model, workspace: workspace)
         // As the app does when it lets a loop go: its delayed work stops before the model it points at is gone.
@@ -147,12 +147,6 @@ private final class FakeHub: HubCalling, @unchecked Sendable {
 
     func watchChat(_ project: ProjectRef?) async {}
     func resync() async {}
-}
-
-private struct NoStore: CredentialStore {
-    func load() -> PairedWorkspace? { nil }
-    func save(_ paired: PairedWorkspace) throws {}
-    func clear() {}
 }
 
 /// Connected glasses with a display: what they show is kept.

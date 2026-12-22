@@ -1,10 +1,28 @@
 import Foundation
 import Security
 
-/// Where this device keeps its paired workspace: the key is the workspace's whole trust in it.
+/// A cloud handoff gives this phone one device key per paired team and no web session.
+/// The team that showed the QR code opens first. Disconnect forgets the whole sign-in.
+public struct PairingCredentials: Codable, Equatable, Sendable {
+    public struct Account: Codable, Equatable, Sendable {
+        public let email: String
+        public let sessionId: String
+    }
+
+    public let active: PairedWorkspace
+    public let otherTeams: [PairedWorkspace]
+    public let account: Account?
+
+    init(active: PairedWorkspace, otherTeams: [PairedWorkspace] = [], account: Account? = nil) {
+        self.active = active
+        self.otherTeams = otherTeams
+        self.account = account
+    }
+}
+
 public protocol CredentialStore: Sendable {
-    func load() -> PairedWorkspace?
-    func save(_ paired: PairedWorkspace) throws
+    func load() -> PairingCredentials?
+    func save(_ paired: PairingCredentials) throws
     func clear()
 }
 
@@ -22,17 +40,21 @@ public struct KeychainCredentialStore: CredentialStore {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
 
-    public func load() -> PairedWorkspace? {
+    public func load() -> PairingCredentials? {
         var q = query
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return try? JSONDecoder().decode(PairedWorkspace.self, from: data)
+        let decoder = JSONDecoder()
+        if let credentials = try? decoder.decode(PairingCredentials.self, from: data) { return credentials }
+        // Earlier versions stored a self-hosted workspace directly.
+        guard let legacy = try? decoder.decode(PairedWorkspace.self, from: data) else { return nil }
+        return PairingCredentials(active: legacy)
     }
 
     /// Replaces the kept workspace in place: if that fails, the one kept before stays.
-    public func save(_ paired: PairedWorkspace) throws {
+    public func save(_ paired: PairingCredentials) throws {
         let data = try JSONEncoder().encode(paired)
         let attributes: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
@@ -50,13 +72,13 @@ public struct KeychainCredentialStore: CredentialStore {
 /// In memory only: previews and tests.
 public final class MemoryCredentialStore: CredentialStore, @unchecked Sendable {
     private let lock = NSLock()
-    private var paired: PairedWorkspace?
+    private var paired: PairingCredentials?
 
-    public init(_ paired: PairedWorkspace? = nil) {
+    public init(_ paired: PairingCredentials? = nil) {
         self.paired = paired
     }
 
-    public func load() -> PairedWorkspace? { lock.withLock { paired } }
-    public func save(_ paired: PairedWorkspace) throws { lock.withLock { self.paired = paired } }
+    public func load() -> PairingCredentials? { lock.withLock { paired } }
+    public func save(_ paired: PairingCredentials) throws { lock.withLock { self.paired = paired } }
     public func clear() { lock.withLock { paired = nil } }
 }

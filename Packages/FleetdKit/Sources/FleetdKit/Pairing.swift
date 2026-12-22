@@ -1,9 +1,5 @@
 import Foundation
 
-// Pairing, as the fleetd phone app pairs (app/mobile/src/hub/pair.ts and pairLink.ts): a pairing link
-// `fleetd://pair?hub=<hub URL>&code=<one-time code>` (QR code, iOS Camera, a paste) or the hub's address and a code
-// typed by hand; `POST <hub>/pair {code, deviceName}` trades the code for this device's own key.
-
 /// Why pairing can't go on, in the person's words, with what to do.
 public struct PairFailure: Error, Equatable, Sendable, LocalizedError {
     /// The hub's code (`pair_code_expired`, `pair_code_invalid`), or empty for one the app found.
@@ -28,10 +24,15 @@ public struct PairedWorkspace: Codable, Equatable, Sendable {
     public let key: String
     public let hubName: String
 
-    public init(hub: String, key: String, hubName: String) {
+    public let cloud: Bool?
+    public let invited: Bool?
+
+    public init(hub: String, key: String, hubName: String, cloud: Bool? = nil, invited: Bool? = nil) {
         self.hub = hub
         self.key = key
         self.hubName = hubName
+        self.cloud = cloud
+        self.invited = invited
     }
 }
 
@@ -88,14 +89,27 @@ public enum PairCode {
     }
 }
 
-/// A pairing link's hub and code.
-public struct PairLink: Equatable, Sendable {
-    public let hub: String
-    public let code: String
+/// Both QR codes are read inside Glasses. The phone app owns the fleetd URL scheme.
+public enum PairLink: Equatable, Sendable {
+    case workspace(hub: String, code: String)
+    case cloud(grant: String)
 
-    public init(hub: String, code: String) {
-        self.hub = hub
-        self.code = code
+    public enum Paste: Equatable, Sendable {
+        case link(PairLink)
+        case code(String)
+    }
+
+    /// As in shared/phoneLink.ts, the page carries the grant in its fragment only.
+    private static func isPhoneLink(_ text: String) -> Bool {
+        text.prefixMatch(of: #/(?:https://fleetd\.sh/phone/?#|fleetd://phone(?:[/?#]|$))/#.ignoresCase()) != nil
+    }
+
+    private static func phoneGrant(_ text: String) -> String? {
+        if let page = text.wholeMatch(of: #/https://fleetd\.sh/phone/?#(fp_[A-Za-z0-9_-]{43})/#) {
+            return String(page.1)
+        }
+        let app = #/fleetd://phone/?\?(?:[^#]*&)?grant=(fp_[A-Za-z0-9_-]{43})(?:[&#]|$)/#.ignoresCase()
+        return text.prefixMatch(of: app).map { String($0.1) }
     }
 
     private static let scanAgain = "Show a new pairing code from your workspace (`fleetd pair`, or the desktop app) and scan it again, or enter the code by hand."
@@ -103,16 +117,23 @@ public struct PairLink: Equatable, Sendable {
     /// Whether the text is a fleetd pairing link at all, valid or not.
     public static func isPairLink(_ text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if isPhoneLink(t) { return true }
         guard t.hasPrefix("fleetd://pair") else { return false }
         let next = t.dropFirst("fleetd://pair".count).first
         return next == nil || "/?#".contains(next!)
     }
 
-    /// The link's hub (its origin) and code, or what's wrong with it; nil when it isn't a pairing link.
+    /// A cloud grant or a workspace code. Damaged links must never fall through to a bare code.
     public static func parse(_ text: String) -> Result<PairLink, PairFailure>? {
         guard isPairLink(text) else { return nil }
         let bad = { (message: String) in Result<PairLink, PairFailure>.failure(PairFailure(message: message, fix: scanAgain)) }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isPhoneLink(trimmed) {
+            guard let grant = phoneGrant(trimmed) else {
+                return .failure(PairFailure(message: "This QR code is damaged. Show a new one."))
+            }
+            return .success(.cloud(grant: grant))
+        }
         let noFragment = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
         let query = noFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().first.map(String.init) ?? ""
         var params: [String: String] = [:]
@@ -132,20 +153,20 @@ public struct PairLink: Equatable, Sendable {
         case .failure(let failure): return .failure(failure)
         case .success(let origin):
             guard let normal = PairCode.normalize(code) else { return bad("This pairing QR code's code isn't a pairing code.") }
-            return .success(PairLink(hub: origin, code: normal))
+            return .success(.workspace(hub: origin, code: normal))
         }
     }
 
     /// What a paste holds for pairing: a whole link, or a code alone or in the line it was printed in. The code is the
     /// first run of letters and digits joined by dashes whose length could be a code's, taken whole.
-    public static func pasted(_ text: String) -> Result<(hub: String?, code: String), PairFailure> {
-        if case .success(let link)? = parse(text) { return .success((link.hub, link.code)) }
+    public static func pasted(_ text: String) -> Result<Paste, PairFailure> {
+        if let link = parse(text) { return link.map(Paste.link) }
         let runs = text.matches(of: /[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/).map { String($0.output) }
         guard let run = runs.first(where: { let n = $0.replacingOccurrences(of: "-", with: "").count; return n >= 8 && n <= 32 && n % 4 == 0 }) else {
             return .failure(PairFailure(message: "No pairing link or code on the clipboard."))
         }
         guard let code = PairCode.normalize(run) else { return .failure(PairFailure(message: PairCode.shape)) }
-        return .success((nil, code))
+        return .success(.code(code))
     }
 }
 
@@ -153,7 +174,7 @@ public struct PairLink: Equatable, Sendable {
 public struct Pairing: Sendable {
     public typealias Send = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
-    private let send: Send
+    let send: Send
 
     /// `send`: the HTTP call; the default one refuses redirects, as the code must go to the typed address only.
     public init(send: @escaping Send = Pairing.urlSession) {
