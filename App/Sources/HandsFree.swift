@@ -10,8 +10,12 @@ import VoiceKit
 /// Plain messages go at once. Anything that answers an ask, and any photo, waits for one confirmation on the glasses
 /// (a pinch) or the phone first, so a word the recognizer got wrong can't approve a deploy or send a picture.
 ///
-/// One per paired workspace: everything heard, held, waiting or shown belongs to it. Pairing another or unpairing
-/// closes it and starts a new one; whatever of a closed one finishes later (a photo, a send, a transcript) drops itself.
+/// What waits on the person is never kept: the display's ask is worked out afresh from the workspace's live state
+/// (`WaitingOnMe`) whenever the person is free and whenever that state changes, and a pinch or a spoken answer acts on
+/// that same view.
+///
+/// One per paired workspace: everything heard, waiting or shown belongs to it. Pairing another or unpairing closes it
+/// and starts a new one; whatever of a closed one finishes later (a photo, a send, a transcript) drops itself.
 @MainActor @Observable
 final class HandsFree {
     /// Something waiting for the person's yes before it goes.
@@ -43,12 +47,19 @@ final class HandsFree {
 
     @ObservationIgnored private unowned let model: AppModel
     @ObservationIgnored private var listener: Task<Void, Never>?
-    /// The ask on the display now, which "option two" or a pinch answers.
-    @ObservationIgnored private var presented: OpenAsk?
     @ObservationIgnored private var outcomeClear: Task<Void, Never>?
-    /// Leads' messages that came while the person talked or decided, by bot and id: once they're done, each is read
-    /// again as it is then, and only what still waits on them is said and shown.
-    @ObservationIgnored private var held: [(ref: ProjectRef, messageId: String)] = []
+    /// The card of what waits that the loop last put on the display (an ask, or a bot being checked): it changes only
+    /// when what waits does.
+    @ObservationIgnored private var waitingCard: GlassesCard?
+    /// The asks already said aloud this session: each is said once.
+    @ObservationIgnored private var announced: Set<String> = []
+    /// Bots' asks read from the hub, each at the chat state it was read at, and the reads on their way.
+    @ObservationIgnored private var reads: [ProjectRef: WaitingOnMe.Read] = [:]
+    @ObservationIgnored private var reading: Set<ProjectRef> = []
+    /// The newest reply in the chat on screen that came while the person was busy: said once they're free, if still
+    /// there.
+    @ObservationIgnored private var unheard: (ref: ProjectRef, messageId: String)?
+    @ObservationIgnored private var wasLive = false
     /// False once the workspace changed: this loop's late results are dropped.
     @ObservationIgnored private var live = true
 
@@ -59,9 +70,11 @@ final class HandsFree {
         self.model = model
         self.workspace = workspace
         model.glasses.onInput = { [weak self] input in self?.input(input) }
+        wasLive = workspace?.phase == .live
+        watch()
     }
 
-    /// The workspace changed: nothing heard, shown, held or waiting goes on, and the old one's last reply is forgotten.
+    /// The workspace changed: nothing heard, shown or waiting goes on, and the old one's last reply is forgotten.
     func close() {
         live = false
         listener?.cancel()
@@ -70,8 +83,11 @@ final class HandsFree {
         listener = nil
         partial = ""
         pending = nil
-        presented = nil
-        held = []
+        waitingCard = nil
+        announced = []
+        reads = [:]
+        reading = []
+        unheard = nil
         outcomeClear?.cancel()
         outcome = nil
         voice.forget()
@@ -107,7 +123,7 @@ final class HandsFree {
                 restoreDisplay()
                 report(error.localizedDescription, speak: true)
             }
-            release()
+            refresh()
         }
     }
 
@@ -118,7 +134,6 @@ final class HandsFree {
         voice.stopListening()
         end()
         restoreDisplay()
-        release()
     }
 
     /// Plays an utterance as if it were heard, word by word: the simulator has no microphone to speak into.
@@ -141,7 +156,7 @@ final class HandsFree {
             guard live else { return }
             end()
             await heard(said)
-            release()
+            refresh()
         }
     }
 
@@ -188,7 +203,10 @@ final class HandsFree {
         case .send(let text, let name):
             guard let bot = target(named: name) else { return }
             model.go(to: bot.ref)
+            // A reply quicker than the send's own result comes after "Sent", not under it.
+            busy = true
             let failed = await workspace.send(text, to: bot.ref)
+            busy = false
             guard live else { return }
             if let failed {
                 report(failed, speak: true)
@@ -201,9 +219,7 @@ final class HandsFree {
             model.go(to: bot.ref)
             note("Talking to \(bot.title)")
             voice.say("Talking to \(bot.title).")
-            let open = await openAsk(in: bot.ref)
-            guard live else { return }
-            if let open { present(open, from: bot, speak: true) } else { entered(bot.ref) }
+            restoreDisplay()
         case .answer(let answer):
             guard let ask else { return restoreDisplay() }
             choose(answer, for: ask)
@@ -240,25 +256,13 @@ final class HandsFree {
 
     // MARK: - Asks
 
-    /// The ask the person answers by voice: the one on the display, else the oldest waiting on them in the chat on
-    /// screen.
-    private var currentAsk: OpenAsk? {
-        if let presented, stillOpen(presented) { return presented }
-        guard let ref = model.activeBot, let workspace else { return nil }
-        return workspace.openAsks(ref).first { $0.isFor(workspace.me) }
+    /// What waits on the person now, from the workspace as it is.
+    private var waiting: WaitingOnMe {
+        WaitingOnMe.derive(bots: bots, chats: workspace?.chats ?? [:], reads: reads, me: workspace?.me, watched: model.activeBot)
     }
 
-    private func stillOpen(_ ask: OpenAsk) -> Bool {
-        guard let workspace else { return false }
-        if workspace.chats[ask.project] != nil { return workspace.openAsks(ask.project).contains { $0.id == ask.id } }
-        return workspace.bot(ask.project)?.activity == .needsYou
-    }
-
-    private func openAsk(in ref: ProjectRef) async -> OpenAsk? {
-        guard let workspace else { return nil }
-        if workspace.chats[ref] == nil || workspace.chats[ref]?.loading == true { await workspace.open(ref) }
-        return workspace.openAsks(ref).first { $0.isFor(workspace.me) }
-    }
+    /// The ask the person answers by voice: the one first in what waits, which the display shows.
+    private var currentAsk: OpenAsk? { waiting.top }
 
     private static func pending(_ ask: OpenAsk) -> PendingAsk {
         switch ask.kind {
@@ -287,21 +291,21 @@ final class HandsFree {
         }
     }
 
-    /// Shows an ask on the display, with its answers as buttons, and says it.
-    private func present(_ ask: OpenAsk, from bot: Bot, speak: Bool) {
-        presented = ask
-        glasses.show(Self.card(for: ask, from: bot))
-        if speak { voice.say(Self.spoken(ask, from: bot)) }
-    }
-
-    static func card(for ask: OpenAsk, from bot: Bot) -> GlassesCard {
+    /// An ask on the display, its answers as buttons, with how many more wait after it.
+    static func card(for ask: OpenAsk, from bot: Bot, more: Int = 0) -> GlassesCard {
+        let more = more > 0 ? " · +\(more) more" : ""
         switch ask.kind {
         case .question(let options):
-            return GlassesCard(title: bot.title, body: ask.question, options: options)
+            return GlassesCard(title: bot.title + more, body: ask.question, options: options)
         case .approval(let approval):
             let what = [approval.title, approval.command].compactMap { $0 }.joined(separator: "\n")
-            return GlassesCard(title: "\(bot.title) · approval", body: what, options: approval.approvableHere ? ["Approve", "Deny"] : ["Deny"])
+            return GlassesCard(title: "\(bot.title) · approval\(more)", body: what, options: approval.approvableHere ? ["Approve", "Deny"] : ["Deny"])
         }
+    }
+
+    /// A bot waits on the person but its asks can't be read yet (loading, or offline): nothing to press until they are.
+    static func checking(_ bot: Bot) -> GlassesCard {
+        GlassesCard(title: bot.title, body: "Checking what waits on you…")
     }
 
     static func spoken(_ ask: OpenAsk, from bot: Bot) -> String {
@@ -326,22 +330,20 @@ final class HandsFree {
             return report("Connect your glasses to take a picture.", speak: true)
         }
         busy = true
-        // Whatever comes of it, what was held while the camera worked is released.
-        defer {
-            busy = false
-            release()
-        }
         glasses.show(GlassesCard(title: "Camera", body: "Taking a picture…"))
+        let photo: Data?
         do {
-            let photo = try await glasses.capturePhoto()
-            guard live else { return }
-            guard let photo else { return restoreDisplay() }
-            requestConfirmation(Confirmation(question: "Send to \(bot.title)?", detail: caption ?? "No caption", image: photo, action: .photo(photo, caption: caption ?? "", to: bot.ref), bot: bot.title))
+            photo = try await glasses.capturePhoto()
+            busy = false
         } catch {
+            busy = false
             guard live else { return }
             restoreDisplay()
-            report(error.localizedDescription, speak: true)
+            return report(error.localizedDescription, speak: true)
         }
+        guard live else { return }
+        guard let photo else { return restoreDisplay() }
+        requestConfirmation(Confirmation(question: "Send to \(bot.title)?", detail: caption ?? "No caption", image: photo, action: .photo(photo, caption: caption ?? "", to: bot.ref), bot: bot.title))
     }
 
     // MARK: - Confirming
@@ -370,15 +372,20 @@ final class HandsFree {
         busy = true
         defer {
             busy = false
-            release()
+            refresh()
         }
         switch confirmation.action {
         case .answer(let ask, let option):
+            // Only an ask still waiting, as known now: one answered or dismissed meanwhile, here or elsewhere, isn't.
+            let now = waiting
+            guard now.asks.contains(where: { $0.id == ask.id }) else {
+                let why = now.checking.contains(ask.project) ? "Still checking that one: try again in a moment." : "That was already answered."
+                return report(why, speak: true)
+            }
             glasses.show(GlassesCard(title: confirmation.bot, body: "Sending “\(option)”…"))
             do {
                 try await workspace.answer(ask, with: option)
                 guard live else { return }
-                presented = nil
                 let done = option == "Approve" ? "Approved" : option == "Deny" ? "Denied" : "Answered “\(option)”"
                 note("\(done) on \(confirmation.bot)")
                 glasses.show(GlassesCard(title: confirmation.bot, body: done))
@@ -411,7 +418,6 @@ final class HandsFree {
             voice.say("Cancelled.")
         }
         restoreDisplay()
-        release()
     }
 
     // MARK: - The glasses
@@ -425,7 +431,7 @@ final class HandsFree {
             if pending != nil {
                 guard showingConfirmation else { return restoreDisplay() }
                 if index == 0 { Task { await confirm() } } else { cancelPending() }
-            } else if let ask = presented, stillOpen(ask) {
+            } else if let ask = askShown {
                 switch ask.kind {
                 case .question: choose(.option(index), for: ask)
                 case .approval(let approval):
@@ -434,7 +440,7 @@ final class HandsFree {
                     choose(approve ? .approve : .deny, for: ask)
                 }
             } else {
-                // The ask was answered or dismissed elsewhere: its buttons go.
+                // Buttons of an ask that no longer waits, or not first: the display catches up instead.
                 restoreDisplay()
             }
         case .select:
@@ -443,7 +449,7 @@ final class HandsFree {
             // what the glasses show waiting, else talks.
             if listening { return talk() }
             if glasses.hasDisplay, glasses.shown?.options.isEmpty == false {
-                if pending == nil, presented.map(stillOpen) != true { restoreDisplay() }
+                if pending == nil, askShown == nil { restoreDisplay() }
                 return
             }
             if pending != nil {
@@ -458,86 +464,129 @@ final class HandsFree {
         }
     }
 
-    /// What the display showed before listening: the confirmation waiting, else the ask still waiting, else nothing
-    /// new.
+    /// The ask whose buttons the display shows, if it is the one first in what waits now: what a pinch answers.
+    private var askShown: OpenAsk? {
+        let now = waiting
+        guard let top = now.top, let bot = workspace?.bot(top.project), glasses.shown == Self.card(for: top, from: bot, more: now.more) else { return nil }
+        return top
+    }
+
+    /// What the display shows when the person is free: the confirmation waiting, else what waits on them, else
+    /// "Pinch to talk".
     private func restoreDisplay() {
         if let pending {
             glasses.show(Self.card(for: pending))
-        } else if let ask = currentAsk, let bot = workspace?.bot(ask.project) {
-            presented = ask
-            glasses.show(Self.card(for: ask, from: bot))
         } else {
-            presented = nil
-            glasses.show(GlassesCard(title: current?.title ?? "fleetd", body: "Pinch to talk"))
+            refresh(force: true)
         }
     }
 
-    /// The chat's asks changed (answered or dismissed, here or elsewhere): a closed one leaves the display.
-    func asksChanged() {
-        guard let presented, !stillOpen(presented), pending == nil, !listening, !busy else { return }
-        restoreDisplay()
+    /// A chat came on screen: what waits there goes on the display, unless a reply or an outcome shows.
+    func entered(_ ref: ProjectRef) {
+        refresh()
     }
 
-    /// A chat came on screen: what waits there goes on the display.
-    func entered(_ ref: ProjectRef) {
-        guard pending == nil, !listening, let workspace, let bot = workspace.bot(ref) else { return }
-        if let ask = workspace.openAsks(ref).first(where: { $0.isFor(workspace.me) }) {
-            present(ask, from: bot, speak: false)
-        } else {
-            presented = nil
-            glasses.show(GlassesCard(title: bot.title, body: bot.statusLine ?? "Pinch to talk"))
+    // MARK: - What waits
+
+    /// Follows the workspace: whenever its bots, chats or connection change, or another chat comes on screen, what
+    /// waits is worked out again.
+    private func watch() {
+        guard live, let workspace else { return }
+        withObservationTracking {
+            _ = workspace.bots
+            _ = workspace.chats
+            _ = workspace.me
+            _ = workspace.phase
+            _ = model.activeBot
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.live else { return }
+                self.changed()
+                self.watch()
+            }
+        }
+    }
+
+    private func changed() {
+        let isLive = workspace?.phase == .live
+        // Back online: the reads that failed are tried again.
+        if isLive, !wasLive { reads = reads.filter { $0.value.asks != nil } }
+        wasLive = isLive
+        refresh()
+    }
+
+    /// Reads the asks of bots that wait on the person but whose asks aren't known at their chat state now. One that
+    /// failed at this state waits for the connection to come back.
+    private func read(_ refs: [ProjectRef]) {
+        guard let workspace else { return }
+        for ref in refs where !reading.contains(ref) {
+            let state = workspace.bot(ref)?.chat
+            if let done = reads[ref], done.state == state, done.asks == nil { continue }
+            reading.insert(ref)
+            Task {
+                let asks = await workspace.readOpenAsks(ref)
+                guard live else { return }
+                reading.remove(ref)
+                reads[ref] = WaitingOnMe.Read(state: state, asks: asks)
+                refresh()
+            }
+        }
+    }
+
+    /// Puts what waits on the person on the display, when they're free: the first ask with its answers (said aloud the
+    /// first time), or a bot being checked, read-only. Unless `force`, it replaces only "Pinch to talk" or its own
+    /// earlier card, or comes as an ask not said yet; a reply just said keeps the display, the ask said after it.
+    private func refresh(force: Bool = false) {
+        guard live, let workspace else { return }
+        let now = waiting
+        read(now.checking)
+        guard pending == nil, !listening, !busy else { return }
+        var replied = false
+        if let reply = unheard {
+            unheard = nil
+            if reply.ref == model.activeBot, let bot = workspace.bot(reply.ref), let message = workspace.chats[reply.ref]?.messages.first(where: { $0.messageId == reply.messageId }) {
+                replied = say(message, from: bot)
+            }
+        }
+        var card: GlassesCard?
+        var fresh = false
+        if let top = now.top, let bot = workspace.bot(top.project) {
+            card = Self.card(for: top, from: bot, more: now.more)
+            fresh = announced.insert(top.id).inserted
+            if fresh { voice.say(Self.spoken(top, from: bot)) }
+        } else if let ref = now.checking.first, let bot = workspace.bot(ref) {
+            card = Self.checking(bot)
+        }
+        let idle = GlassesCard(title: current?.title ?? "fleetd", body: "Pinch to talk")
+        let mine = glasses.shown == nil || glasses.shown?.body == idle.body || (waitingCard != nil && glasses.shown == waitingCard)
+        waitingCard = card
+        if let card {
+            if force || (!replied && (mine || fresh)) { glasses.show(card) }
+        } else if force || (!replied && mine) {
+            glasses.show(idle)
         }
     }
 
     // MARK: - From the leads
 
-    /// A lead's message arrived live. An ask for this person, from any bot, is said and shown with its answers; a reply
-    /// in the chat on screen is said and shown.
-    /// While the person talks, decides or waits on a photo, it is held, and comes once they're done.
+    /// A lead's message arrived live. A reply in the chat on screen is said and shown, or once the person is free if
+    /// they're busy. Asks aren't taken from it: they come from what waits (`refresh`), which the message changed.
     func announce(_ message: ChatMessage, from bot: Bot) {
-        guard live else { return }
+        guard live, bot.ref == model.activeBot, OpenAsks.find(in: [message]).isEmpty else { return }
         guard pending == nil, !listening, !busy else {
-            held.append((bot.ref, message.messageId))
+            unheard = (bot.ref, message.messageId)
             return
         }
-        let me = workspace?.me
-        if let ask = OpenAsks.find(in: [message]).first(where: { $0.isFor(me) }) {
-            present(ask, from: bot, speak: true)
-            return
-        }
-        guard bot.ref == model.activeBot else { return }
-        let card = Self.card(for: message, from: bot)
-        guard !card.body.isEmpty else { return }
-        voice.speak(card.body)
-        presented = nil
-        glasses.show(card)
+        say(message, from: bot)
     }
 
-    /// Says and shows what came while the person was busy, once they aren't. Nothing is said from the copy that came:
-    /// each bot's asks are read again from the workspace, so one answered or dismissed meanwhile, here or elsewhere,
-    /// stays quiet; a reply is said only while its chat is still on screen.
-    private func release() {
-        guard live, pending == nil, !listening, !busy, !held.isEmpty, let workspace else { return }
-        let messages = held
-        held = []
-        Task {
-            var asks: [OpenAsk] = []
-            for ref in Set(messages.map(\.ref)) {
-                let ids = Set(messages.filter { $0.ref == ref }.map(\.messageId))
-                asks += (await workspace.readOpenAsks(ref) ?? []).filter { ids.contains($0.messageId) && $0.isFor(workspace.me) }
-            }
-            guard live else { return }
-            // Busy again meanwhile: they wait for the next time.
-            guard pending == nil, !listening, !busy else {
-                held = messages + held
-                return
-            }
-            for (ref, id) in messages where ref == model.activeBot {
-                guard let message = workspace.chats[ref]?.messages.first(where: { $0.messageId == id }), OpenAsks.find(in: [message]).isEmpty, let bot = workspace.bot(ref) else { continue }
-                announce(message, from: bot)
-            }
-            if let ask = asks.last, let bot = workspace.bot(ask.project) { present(ask, from: bot, speak: true) }
-        }
+    @discardableResult
+    private func say(_ message: ChatMessage, from bot: Bot) -> Bool {
+        let card = Self.card(for: message, from: bot)
+        guard !card.body.isEmpty else { return false }
+        voice.speak(card.body)
+        glasses.show(card)
+        return true
     }
 
     /// What a reply says, glanceable: its words, a few lines of them.

@@ -73,10 +73,18 @@ public struct ChatLog: Equatable, Sendable {
     /// What waits on a person however far back (`chat_history` with `waiting`): open cards and unanswered questions,
     /// though their page isn't loaded.
     public var waiting: [ChatMessage] = []
+    /// Whether `waiting` was read: until then, the asks behind the loaded page aren't known.
+    public var waitingRead = false
     /// Why the lead didn't have a sent message yet, by its id (`chat_send`'s `leadWaiting`).
     var said: [String: String] = [:]
 
     public init() {}
+
+    /// The asks open in it, oldest first, however far back: some may be a teammate's (`OpenAsk.isFor`).
+    public var openAsks: [OpenAsk] {
+        let loaded = Set(messages.map(\.messageId))
+        return OpenAsks.find(in: messages + waiting.filter { !loaded.contains($0.messageId) })
+    }
 
     /// Why the lead doesn't have the newest message yet, with the fix: only while that newest message is the person's
     /// (the phone app's leadWaitingFor). The lead's reply ends it.
@@ -167,9 +175,7 @@ public final class Workspace {
 
     /// The asks open in a loaded chat, oldest first, however far back: some may be a teammate's (`OpenAsk.isFor`).
     public func openAsks(_ ref: ProjectRef) -> [OpenAsk] {
-        guard let log = chats[ref] else { return [] }
-        let loaded = Set(log.messages.map(\.messageId))
-        return OpenAsks.find(in: log.messages + log.waiting.filter { !loaded.contains($0.messageId) })
+        chats[ref]?.openAsks ?? []
     }
 
     // MARK: - Frames
@@ -295,7 +301,10 @@ public final class Workspace {
             setChatState(page.state)
             // Then what waits on a person further back than the page. Installed after the page, so what arrives live
             // meanwhile lands on the page and wins over these older copies (openAsks prefers the loaded messages).
-            if let waiting = await readWaiting(ref) { chats[ref]?.waiting = waiting }
+            if let waiting = await readWaiting(ref) {
+                chats[ref]?.waiting = waiting
+                chats[ref]?.waitingRead = true
+            }
         } catch {
             chats[ref, default: ChatLog()].loading = false
             chats[ref, default: ChatLog()].error = error.message
