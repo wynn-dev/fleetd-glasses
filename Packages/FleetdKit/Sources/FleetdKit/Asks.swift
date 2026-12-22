@@ -153,6 +153,14 @@ extension ChatMessage {
         return out
     }
 
+    /// The words of the bubble still being written, with the space after them that the split takes off, which tells a
+    /// line that is whole. `nil` for a bubble that is done: one before it, or any of a finished message.
+    public func unfinished(_ words: String) -> String? {
+        guard !isFinal else { return nil }
+        let end = text.lastIndex { !$0.isWhitespace }.map { text.index(after: $0) } ?? text.startIndex
+        return text[..<end].hasSuffix(words) ? words + text[end...] : nil
+    }
+
     /// Streamed words without the `[m12]` marks that open a paragraph, which the final message carries as `answers`.
     static func unmarked(_ text: String) -> String {
         text.replacing(/(^|\n)([ \t]*)(?:\[m[1-9][0-9]*\][ \t]*,?[ \t]*)+/) { "\($0.output.1)\($0.output.2)" }

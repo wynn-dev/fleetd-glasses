@@ -21,7 +21,8 @@ struct MessageBubble: View {
             if mine {
                 WordsBubble(words: words, mine: true)
             } else {
-                MarkupBubble(words: words, streaming: !message.isFinal, workspace: workspace, project: message.projectRef)
+                let unfinished = message.unfinished(words)
+                MarkupBubble(words: unfinished ?? words, streaming: unfinished != nil, workspace: workspace, project: message.projectRef)
             }
         case .ask(let question, let options, let part, let dismissed):
             AskRecord(question: question, options: options, waitingOn: open["\(message.messageId)#\(part)"], dismissed: dismissed, answer: answers["\(message.messageId)#\(part)"])

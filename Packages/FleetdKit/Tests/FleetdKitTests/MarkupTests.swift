@@ -154,6 +154,31 @@ import Testing
         #expect(before == shape(whole))
     }
 
+    private func bubbles(_ text: String, state: String) -> [[String]] {
+        let message = ChatMessage(messageId: "m1", projectRef: ProjectRef(machineId: "studio", projectId: "atlas"), seq: 1, author: "lead", state: state, text: text, createdAt: "2026-12-01T09:00:00Z")
+        return message.bubbles.compactMap { bubble in
+            guard case .words(let words, _) = bubble else { return nil }
+            let unfinished = message.unfinished(words)
+            return shape(unfinished ?? words, streaming: unfinished != nil)
+        }
+    }
+
+    /// A reply being written is several bubbles: all but the last are whole, a table's last row included.
+    @Test func onlyTheLastBubbleOfAReplyIsUnfinished() {
+        let table = "| Shelf | Stock |\n|---|---:|\n| North | 4 |\n| South | 11 |"
+        let whole = "Two **shelves**:\n\n\(table)\n\n## Next\n\n1. Count\n2. Order\n\n```sh\nmake\n```\n\nThat's *all*."
+        let last = [["p Two shelves:"], shape(table), ["h2 Next"], ["list [1. p Count | 2. p Order]"], ["code sh make"], ["p That's all."]]
+        #expect(bubbles(whole, state: "streaming") == last)
+        for end in 1...whole.count {
+            let now = bubbles(String(whole.prefix(end)), state: "streaming")
+            #expect(Array(now.dropLast()) == Array(last.prefix(max(0, now.count - 1))), "after \(end) letters")
+        }
+        #expect(bubbles("Here:\n\n| Shelf | Stock |\n", state: "streaming").last == [])
+        #expect(bubbles(table + "\n", state: "streaming") == [shape(table)])
+        #expect(bubbles(table, state: "streaming") == [["table Shelf,Stock / North,4"]])
+        #expect(bubbles(table, state: "final") == [shape(table)])
+    }
+
     @Test func parsesOnlyTheLastPieceAgain() {
         let first = "One.\n\n- a\n- b\n\n"
         #expect(Markup.pieces(of: first + "Tw", streaming: true) == ["One.", "- a\n- b", "Tw"])
