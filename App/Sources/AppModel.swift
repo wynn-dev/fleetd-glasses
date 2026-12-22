@@ -85,6 +85,7 @@ final class AppModel {
             }
             pairing = .idle
             workspace?.disconnect()
+            Pictures.forget()
             path = []
             connect(paired.active)
         }
@@ -93,6 +94,7 @@ final class AppModel {
     /// Drops the whole sign-in from the Keychain and returns to pairing.
     func unpair() {
         workspace?.disconnect()
+        Pictures.forget()
         workspace = nil
         handsFree.close()
         handsFree = HandsFree(model: self, workspace: nil)

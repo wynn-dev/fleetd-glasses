@@ -37,6 +37,10 @@ public struct ChatStatusLine: Codable, Sendable, Equatable {
 public struct ChatOpenItem: Codable, Sendable, Equatable {
     public let kind: String
     public let messageId: String
+
+    /// A sign-in, a code or another secret. The hub lists it so, an approval, or a memory line held for an admin; a
+    /// kind newer than this app counts as one, as a needless yes is the smaller mistake.
+    var isRequest: Bool { !["command_approval", "memory_hold"].contains(kind) }
 }
 
 /// A bot's chat at a glance (`ProjectChatState`, also the `chat.waiting` event's data).
@@ -137,32 +141,6 @@ public struct ChatReplyTo: Codable, Hashable, Sendable {
     }
 }
 
-/// A card in a lead message. Only asks are drawn as cards here; other kinds keep their name.
-public enum ChatBlock: Decodable, Sendable, Equatable {
-    /// A question with buttons: `options`, or Approve and Deny without them. Answered by a chat reply whose text is
-    /// the button's label.
-    case ask(question: String, options: [String])
-    case image(attachmentId: String)
-    case other(kind: String)
-
-    private enum Keys: String, CodingKey { case kind, question, options, attachmentId }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Keys.self)
-        let kind = (try? c.decode(String.self, forKey: .kind)) ?? ""
-        switch kind {
-        case "ask":
-            let question = try c.decode(String.self, forKey: .question)
-            let options = try c.decodeIfPresent([String].self, forKey: .options)
-            self = .ask(question: question, options: options ?? ["Approve", "Deny"])
-        case "image":
-            self = .image(attachmentId: try c.decode(String.self, forKey: .attachmentId))
-        default:
-            self = .other(kind: kind)
-        }
-    }
-}
-
 /// One bubble of a lead message: `text[start..<end]` in UTF-16 units, or a block.
 public struct ChatPart: Decodable, Sendable, Equatable {
     public let start: Int
@@ -171,6 +149,24 @@ public struct ChatPart: Decodable, Sendable, Equatable {
     public let dismissed: Bool?
     /// `ask` when the lead wants an answer to this bubble in words (a question without buttons), `info` when not.
     public let reply: String?
+}
+
+/// A report an agent just published, on the system line that says so. One that can't be read has no `ref`, and never
+/// fails its message.
+public struct PublishedReport: Decodable, Sendable, Equatable {
+    public let ref: ReportRef?
+
+    private struct Wire: Decodable {
+        let name: String
+        let version: Int?
+        let title: String?
+    }
+
+    public init(_ ref: ReportRef) { self.ref = ref }
+
+    public init(from decoder: Decoder) throws {
+        ref = (try? Wire(from: decoder)).map { ReportRef(name: $0.name, version: $0.version, title: $0.title) }
+    }
 }
 
 /// A risky step waiting on a person: Approve or Deny with `approval_answer` (`CommandApprovalItem`).
@@ -274,13 +270,19 @@ public struct CommandApproval: Decodable, Sendable, Equatable {
 /// What a chat carries inline instead of words.
 public enum ChatInlineItem: Decodable, Sendable, Equatable {
     case approval(CommandApproval)
+    /// A sign-in, a code or another secret: only the fleetd app takes it.
+    case secret(Handoff)
     case other(kind: String)
 
     private enum Keys: String, CodingKey { case kind }
 
     public init(from decoder: Decoder) throws {
         let kind = (try? decoder.container(keyedBy: Keys.self).decode(String.self, forKey: .kind)) ?? ""
-        self = kind == "command_approval" ? .approval(try CommandApproval(from: decoder)) : .other(kind: kind)
+        self = switch kind {
+        case "command_approval": .approval(try CommandApproval(from: decoder))
+        case "secret_request": .secret(Handoff(secret: try JSONValue(from: decoder)))
+        default: .other(kind: kind)
+        }
     }
 }
 
@@ -297,6 +299,10 @@ public struct ChatMessage: Decodable, Sendable, Equatable, Identifiable {
     public let parts: [ChatPart]?
     public let attachments: [AttachmentRef]?
     public let item: ChatInlineItem?
+    /// A system line's report: shown as a card that opens it.
+    public let artifact: PublishedReport?
+    /// An import from 1Password a lead proposes: no question, whatever its words.
+    public let vaultImport: VaultImport?
     public let replyTo: ChatReplyTo?
     public let clientRequestId: String?
     public let person: PersonRef?
@@ -313,7 +319,7 @@ public struct ChatMessage: Decodable, Sendable, Equatable, Identifiable {
     /// The `clientRequestId` this device sent it with: the hub gives it back as `<key id>:<id>`.
     public var sentAs: String? { clientRequestId.map { id in id.firstIndex(of: ":").map { String(id[id.index(after: $0)...]) } ?? id } }
 
-    public init(messageId: String, projectRef: ProjectRef, seq: Int, author: String, state: String = "final", text: String, createdAt: String, parts: [ChatPart]? = nil, attachments: [AttachmentRef]? = nil, item: ChatInlineItem? = nil, replyTo: ChatReplyTo? = nil, clientRequestId: String? = nil, person: PersonRef? = nil, for forPerson: PersonRef? = nil, history: String? = nil, waitingOn: String? = nil) {
+    public init(messageId: String, projectRef: ProjectRef, seq: Int, author: String, state: String = "final", text: String, createdAt: String, parts: [ChatPart]? = nil, attachments: [AttachmentRef]? = nil, item: ChatInlineItem? = nil, replyTo: ChatReplyTo? = nil, clientRequestId: String? = nil, person: PersonRef? = nil, for forPerson: PersonRef? = nil, history: String? = nil, waitingOn: String? = nil, artifact: PublishedReport? = nil, vaultImport: VaultImport? = nil) {
         self.messageId = messageId
         self.projectRef = projectRef
         self.seq = seq
@@ -324,6 +330,8 @@ public struct ChatMessage: Decodable, Sendable, Equatable, Identifiable {
         self.parts = parts
         self.attachments = attachments
         self.item = item
+        self.artifact = artifact
+        self.vaultImport = vaultImport
         self.replyTo = replyTo
         self.clientRequestId = clientRequestId
         self.person = person

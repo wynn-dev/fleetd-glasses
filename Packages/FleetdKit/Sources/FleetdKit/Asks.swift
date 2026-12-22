@@ -72,6 +72,11 @@ public enum OpenAsks {
             .map(\.1)
     }
 
+    /// The sign-ins, codes and imports still open: only the fleetd app takes them.
+    public static func requests(_ messages: [ChatMessage]) -> [ChatMessage] {
+        messages.filter { $0.handoff?.isOpen == true }
+    }
+
     /// The lead's messages asking for an answer in the person's own words, still unanswered, oldest first: a reply to
     /// the bubble answers it, and so does anything written after it that replies to no bubble (by the person it is
     /// for, when it names one). As the hub counts them, a plain question is one too, without the lead's mark.
@@ -102,24 +107,29 @@ extension ChatMessage {
 
     /// A lead message that asks the person something to answer in their own words: a bubble marked `reply: ask`.
     public var asksForReply: Bool {
-        author == "lead" && isFinal && parts?.contains { $0.reply == "ask" && $0.block == nil } == true
+        author == "lead" && isFinal && handoff == nil && parts?.contains { $0.reply == "ask" && $0.block == nil } == true
     }
 
     /// The bubbles that ask something to answer in words: those marked so, or else with a question mark after a word.
     /// None beside a card with options, which is what's asked then.
     var questionsInWords: Set<Int> {
-        guard author == "lead", isFinal, history == nil, item == nil else { return [] }
+        guard author == "lead", isFinal, history == nil, item == nil, vaultImport == nil else { return [] }
         func asks(_ words: String) -> Bool { words.contains(/\?+["'”’)\]*_`]*(\s|$)/) }
         guard let parts, !parts.isEmpty else { return asks(text) ? [0] : [] }
         if parts.contains(where: { if case .ask? = $0.block { true } else { false } }) { return [] }
         return Set(parts.indices.filter { parts[$0].block == nil && parts[$0].reply != "info" && (parts[$0].reply == "ask" || asks(words(of: parts[$0]))) })
     }
 
-    /// What it says, as bubbles: words, ask cards and pictures, in order. While it streams its text is
-    /// split as the hub will (`Streamed`); without parts it is one bubble, a reply's its own words, its quote shown apart
-    /// (`reply`).
+    /// What it says, as bubbles: words, cards and pictures, in order. While it streams its text is split as the hub will
+    /// (`Streamed`); without parts it is one bubble, a reply's its own words, its quote shown apart (`reply`). Pictures in
+    /// a row are one bubble. What only the fleetd app may take is said in one, while it is open.
     public var bubbles: [Bubble] {
+        if let handoff { return handoff.isOpen ? [.words(handoff.words, part: 0)] : [] }
         var out: [Bubble] = []
+        func add(_ picture: Picture, part: Int?) {
+            if case .image(let before, let first)? = out.last { out[out.count - 1] = .image(before + [picture], part: first) } else { out.append(.image([picture], part: part)) }
+        }
+        var shown: Set<String> = []
         if let parts, !parts.isEmpty, isFinal {
             for (index, part) in parts.enumerated() {
                 switch part.block {
@@ -128,10 +138,13 @@ extension ChatMessage {
                     if !words.isEmpty { out.append(.words(words, part: index)) }
                 case .ask(let question, let options)?:
                     out.append(.ask(question: question, options: options, part: index, dismissed: part.dismissed == true))
-                case .image(let id)?:
-                    out.append(.image(attachmentId: id, part: index))
-                case .other(let kind)?:
-                    out.append(.unshown(kind: kind, part: index))
+                case .image(let picture)?:
+                    shown.insert(picture.attachmentId)
+                    add(picture, part: index)
+                case .card(let card)?:
+                    if case .file(let file) = card { shown.insert(file.attachmentId) }
+                    if case .clip(let clip) = card { shown.insert(clip.attachmentId) }
+                    out.append(.card(card, part: index))
                 }
             }
         } else if !isFinal {
@@ -140,10 +153,18 @@ extension ChatMessage {
             let words = ownWords.trimmingCharacters(in: .whitespacesAndNewlines)
             if !words.isEmpty { out.append(.words(words, part: 0)) }
         }
-        for attachment in attachments ?? [] {
-            out.append(attachment.isImage ? .image(attachmentId: attachment.attachmentId, part: nil) : .file(attachment))
+        for attachment in attachments ?? [] where !shown.contains(attachment.attachmentId) {
+            if attachment.isImage { add(Picture(attachment), part: nil) } else { out.append(.file(attachment)) }
         }
         return out
+    }
+
+    /// The words of the bubble still being written, with the space after them that the split takes off, which tells a
+    /// line that is whole. `nil` for a bubble that is done: one before it, or any of a finished message.
+    public func unfinished(_ words: String) -> String? {
+        guard !isFinal else { return nil }
+        let end = text.lastIndex { !$0.isWhitespace }.map { text.index(after: $0) } ?? text.startIndex
+        return text[..<end].hasSuffix(words) ? words + text[end...] : nil
     }
 
     /// Streamed words without the `[m12]` marks that open a paragraph, which the final message carries as `answers`.
@@ -152,20 +173,20 @@ extension ChatMessage {
     }
 }
 
-/// One bubble of a message.
+/// One bubble of a message. `part` is its index in the message's `parts`, which a reply names.
 public enum Bubble: Equatable, Sendable {
     case words(String, part: Int)
     case ask(question: String, options: [String], part: Int, dismissed: Bool)
-    /// No part for one sent beside the words.
-    case image(attachmentId: String, part: Int?)
+    /// One picture, or several in a row. No part for ones attached after the words.
+    case image([Picture], part: Int?)
+    /// A file attached after the words.
     case file(AttachmentRef)
-    /// A card this app doesn't draw (a chart, a diff): the desktop shows it.
-    case unshown(kind: String, part: Int)
+    case card(Card, part: Int)
 
     /// Where it is in its message's `parts`: what a reply names. `nil` for a picture or file sent beside the words.
     public var part: Int? {
         switch self {
-        case .words(_, let part), .ask(_, _, let part, _), .unshown(_, let part): part
+        case .words(_, let part), .ask(_, _, let part, _), .card(_, let part): part
         case .image(_, let part): part
         case .file: nil
         }

@@ -125,11 +125,16 @@ private struct ConfirmCard: View {
                     Text(pending.question)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(Theme.label)
-                    Text(pending.detail)
-                        .font(isCommand ? .footnote.monospaced() : .subheadline)
-                        .foregroundStyle(Theme.secondary)
-                        .lineLimit(4)
-                        .fixedSize(horizontal: false, vertical: true)
+                    // All of it, whatever its length: a yes is to what is shown.
+                    ScrollView {
+                        Text(pending.detail)
+                            .font(isCommand ? .footnote.monospaced() : .subheadline)
+                            .foregroundStyle(Theme.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: 200)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }

@@ -46,7 +46,7 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
     /// The app, started on what the phone kept.
     func launch(ids prefix: String = "id") -> Workspace {
         var n = 0
-        return Workspace(paired: paired, hub: hub, store: ChatStore(hub: paired.hub, root: root), newId: { n += 1; return "\(prefix)-\(n)" })
+        return Workspace(paired: paired, hub: hub, store: ChatStore(hub: paired.hub, root: root), files: root.appending(path: "Files"), newId: { n += 1; return "\(prefix)-\(n)" })
     }
 
     func until(_ what: Comment, _ done: () -> Bool) async throws {
@@ -223,6 +223,40 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         let again = launch()
         again.restore(bakery)
         #expect(seqs(again) == [1, 3])
+    }
+
+    /// Its chat isn't on screen as the link comes back, and nothing newer was said in it.
+    @Test func aCodeGivenWhileAwayIsntWaitedForAnyMore() async throws {
+        let workspace = launch()
+        let code = message(2, more: #","item":{"kind":"secret_request","state":"open","secureInput":{"signIn":{"fields":["otp"]}}}"#)
+        for _ in 0..<2 { hub.answer("chat_history", page([message(1), code])) }
+        await workspace.open(bakery)
+        await workspace.close(bakery)
+        #expect(workspace.chats[bakery]?.handoffs.map(\.messageId) == ["m2"])
+        hub.answer("chat_history", page([]))
+        workspace.apply(snapshot(lastSeqs: [bakery: 2]))
+        try await until("it is gone") { workspace.chats[bakery]?.handoffs.isEmpty == true }
+        #expect(seqs(workspace) == [1])
+    }
+
+    /// The same for one behind the loaded page: known, and gone once finished, on reconnecting or opening the chat again.
+    @Test(arguments: [true, false]) func aCodeFurtherBackSettlesToo(reconnects: Bool) async throws {
+        let workspace = launch()
+        hub.answer("chat_history", page(41...100, more: true))
+        hub.answer("chat_history", page([message(2, more: #","item":{"kind":"secret_request","state":"open","secureInput":{"signIn":{"fields":["otp"]}}}"#)]))
+        await workspace.open(bakery)
+        #expect(workspace.chats[bakery]?.handoffs.map(\.messageId) == ["m2"])
+        await workspace.close(bakery)
+        if reconnects {
+            hub.answer("chat_history", page([]))
+            workspace.apply(snapshot(lastSeqs: [bakery: 100]))
+        } else {
+            hub.answer("chat_history", page(41...100, more: true))
+            hub.answer("chat_history", page([]))
+            await workspace.open(bakery)
+        }
+        try await until("it is gone") { workspace.chats[bakery]?.handoffs.isEmpty == true }
+        #expect(seqs(workspace) == Array(41...100))
     }
 
     // MARK: Paging

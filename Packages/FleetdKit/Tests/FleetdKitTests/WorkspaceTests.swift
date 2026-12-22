@@ -209,6 +209,31 @@ private func ids() -> () -> String {
         #expect(workspace.openAsks(inventory).isEmpty)
     }
 
+    /// The hub leaves a finished code request or import out of its pages: one this phone still holds goes once what
+    /// waits is read, and one that comes during the read stays.
+    @Test(arguments: [
+        #""item":{"kind":"secret_request","state":"open","secureInput":{"signIn":{"fields":["otp"]}}}"#,
+        #""vaultImport":{"state":"open","items":[]}"#,
+    ]) func aCodeFinishedWhileOfflineIsGone(asked: String) async throws {
+        func request(_ seq: Int) -> String {
+            #"{"messageId":"m\#(seq)","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":\#(seq),"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z",\#(asked)}"#
+        }
+        func page(_ messages: String) -> String {
+            #"{"messages":[\#(messages)],"moreBefore":false,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":1,"leadWorking":false,"needsYou":false}}"#
+        }
+        let workspace = workspace
+        for _ in 0..<2 { hub.answer("chat_history", page(request(1))) }
+        await workspace.open(inventory)
+        #expect(workspace.chats[inventory]?.handoffs.map(\.messageId) == ["m1"])
+        await workspace.close(inventory)
+
+        let new = HubEvent.test(seq: 70, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m2","seq":2,"author":"lead","state":"final","message":\#(request(2))}"#)
+        hub.answer("chat_history", page(""))
+        hub.answer("chat_history", page(""), meanwhile: { await MainActor.run { workspace.apply(.event(new)) } })
+        await workspace.open(inventory)
+        #expect(workspace.chats[inventory]?.handoffs.map(\.messageId) == ["m2"])
+    }
+
     @Test func theHubsCopyOfASendSettlesItEvenAfterItFailed() async throws {
         try await openInventory()
         // The link dropped after the hub took it: the call failed here.
@@ -324,6 +349,50 @@ private func ids() -> () -> String {
         var quiet = try #require(workspace.bot(inventory))
         quiet.chat = ProjectChatState(projectRef: inventory, lastSeq: 7, needsYou: false)
         #expect(WaitingOnMe.derive(bots: [quiet], chats: [inventory: log], reads: [:], me: workspace.me, watched: inventory).inWords.isEmpty)
+    }
+
+    /// What only the fleetd app takes is known from the chat's page, from what waits behind it, and from a read of a bot
+    /// whose chat isn't loaded. The chat's own copy wins.
+    @Test func openRequestsAreKnownHoweverTheyWereRead() throws {
+        func request(_ id: String, _ state: String = "open") throws -> ChatMessage {
+            try JSONDecoder().decode(ChatMessage.self, from: Data(#"{"messageId":"\#(id)","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":1,"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z","item":{"kind":"secret_request","state":"\#(state)"}}"#.utf8))
+        }
+        let state = try #require(workspace.bot(inventory)?.chat)
+        let read = WaitingOnMe.Read(state: state, revision: 0, messages: [try request("r1")])
+        func known(_ chats: [ProjectRef: ChatLog], revision: Int = 0) -> [String] {
+            WaitingOnMe.derive(bots: workspace.bots, chats: chats, reads: [inventory: read], revisions: [inventory: revision], me: workspace.me, watched: nil).requests.map(\.id)
+        }
+        #expect(known([:]) == ["r1"])
+        // Something was written there since: it may still be open, whatever the chat state says, until read again.
+        #expect(known([:], revision: 1) == ["r1"])
+        var log = ChatLog()
+        log.waiting = [try request("r2")]
+        log.messages = [try request("r3")]
+        #expect(known([inventory: log]) == ["r1", "r2", "r3"])
+        log.messages = [try request("r1", "withdrawn"), try request("r2", "withdrawn")]
+        #expect(known([inventory: log]).isEmpty)
+        // Gone from the chat, which was read since: an older read doesn't bring it back.
+        (log.messages, log.waiting, log.waitingRead) = ([], [], true)
+        #expect(known([inventory: log], revision: 1).isEmpty)
+    }
+
+    /// One the chat state lists counts, though its message was never read: a teammate's too, without its title. An
+    /// approval or a held memory line isn't one, and the chat's own copy tells when it closed.
+    @Test func aRequestOnlyTheChatStateListsIsKnown() throws {
+        func item(_ kind: String, _ id: String) -> ChatOpenItem { ChatOpenItem(kind: kind, messageId: id) }
+        func message(_ state: String) throws -> ChatMessage {
+            try JSONDecoder().decode(ChatMessage.self, from: Data(#"{"messageId":"r1","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":1,"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z","item":{"kind":"secret_request","state":"\#(state)"}}"#.utf8))
+        }
+        var bot = try #require(workspace.bot(inventory))
+        bot.chat = ProjectChatState(projectRef: inventory, lastSeq: 7, needsYou: true, openItems: [item("command_approval", "a1"), item("secret_request", "r1"), item("memory_hold", "h1"), item("newer_kind", "r2")], needsYouFor: ["p2"])
+        func known(_ messages: [ChatMessage]) -> [WaitingOnMe.Request] {
+            var log = ChatLog()
+            log.messages = messages
+            return WaitingOnMe.derive(bots: [bot], chats: messages.isEmpty ? [:] : [inventory: log], reads: [:], me: "p1", watched: nil).requests
+        }
+        #expect(known([]) == [.init(id: "r1", project: inventory, title: nil), .init(id: "r2", project: inventory, title: nil)])
+        #expect(known([try message("open")]) == [.init(id: "r1", project: inventory, title: "Secret needed"), .init(id: "r2", project: inventory, title: nil)])
+        #expect(known([try message("withdrawn")]).map(\.id) == ["r2"])
     }
 
     /// Any change to a bot's messages counts, open chat or not: a dismissal needn't move its chat state.
