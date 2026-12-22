@@ -27,7 +27,9 @@ struct BotsView: View {
                     Text(workspace.phase == .connecting ? "Connecting to \(workspace.paired.hubName)…" : phaseLine ?? "")
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondary)
+                        .multilineTextAlignment(.center)
                 }
+                .padding(.horizontal, 40)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if workspace.bots.isEmpty {
                 ContentUnavailableView("No Bots Yet", systemImage: "square.stack", description: Text("Make a bot in the fleetd desktop app and it shows here."))
