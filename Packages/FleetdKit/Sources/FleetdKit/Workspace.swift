@@ -73,10 +73,18 @@ public struct ChatLog: Equatable, Sendable {
     /// What waits on a person however far back (`chat_history` with `waiting`): open cards and unanswered questions,
     /// though their page isn't loaded.
     public var waiting: [ChatMessage] = []
+    /// Whether `waiting` was read: until then, the asks behind the loaded page aren't known.
+    public var waitingRead = false
     /// Why the lead didn't have a sent message yet, by its id (`chat_send`'s `leadWaiting`).
     var said: [String: String] = [:]
 
     public init() {}
+
+    /// The asks open in it, oldest first, however far back: some may be a teammate's (`OpenAsk.isFor`).
+    public var openAsks: [OpenAsk] {
+        let loaded = Set(messages.map(\.messageId))
+        return OpenAsks.find(in: messages + waiting.filter { !loaded.contains($0.messageId) })
+    }
 
     /// Why the lead doesn't have the newest message yet, with the fix: only while that newest message is the person's
     /// (the phone app's leadWaitingFor). The lead's reply ends it.
@@ -117,6 +125,9 @@ public final class Workspace {
     /// This device's person (hub_info's `me`), once read: who the asks addressed to someone are for.
     public private(set) var me: String?
     public private(set) var chats: [ProjectRef: ChatLog] = [:]
+    /// How many times each bot's messages changed since pairing (a message, an edit, an answer, a dismissal), whether
+    /// its chat is open or not: an ask read at an older count may be out of date even if its chat state isn't.
+    public private(set) var revisions: [ProjectRef: Int] = [:]
 
     /// A lead's final message arrived live (not one read from history): where voice speaks it and the glasses show it.
     @ObservationIgnored public var onLeadMessage: (@MainActor (Bot, ChatMessage) -> Void)?
@@ -167,9 +178,7 @@ public final class Workspace {
 
     /// The asks open in a loaded chat, oldest first, however far back: some may be a teammate's (`OpenAsk.isFor`).
     public func openAsks(_ ref: ProjectRef) -> [OpenAsk] {
-        guard let log = chats[ref] else { return [] }
-        let loaded = Set(log.messages.map(\.messageId))
-        return OpenAsks.find(in: log.messages + log.waiting.filter { !loaded.contains($0.messageId) })
+        chats[ref]?.openAsks ?? []
     }
 
     // MARK: - Frames
@@ -211,6 +220,7 @@ public final class Workspace {
         switch event.type {
         case "chat.message":
             guard let data = try? event.data?.decode(ChatMessageEventData.self) else { return }
+            revisions[data.projectRef, default: 0] += 1
             if let message = data.message {
                 take(message)
             } else if chats[data.projectRef] != nil || (data.author == "lead" && data.state == "final") {
@@ -295,11 +305,21 @@ public final class Workspace {
             setChatState(page.state)
             // Then what waits on a person further back than the page. Installed after the page, so what arrives live
             // meanwhile lands on the page and wins over these older copies (openAsks prefers the loaded messages).
-            if let waiting = await readWaiting(ref) { chats[ref]?.waiting = waiting }
+            if let waiting = await readWaiting(ref) {
+                chats[ref]?.waiting = waiting
+                chats[ref]?.waitingRead = true
+            }
         } catch {
             chats[ref, default: ChatLog()].loading = false
             chats[ref, default: ChatLog()].error = error.message
         }
+    }
+
+    /// The asks open in a bot's chat now, read from the hub whether its chat is open or not, and without opening it:
+    /// what was answered or dismissed meanwhile isn't among them. `nil` when the hub can't be read.
+    public func readOpenAsks(_ ref: ProjectRef) async -> [OpenAsk]? {
+        guard let waiting = await readWaiting(ref) else { return nil }
+        return OpenAsks.find(in: waiting)
     }
 
     /// Every message that waits on a person (`chat_history` with `waiting`), oldest first: page after page back
@@ -319,10 +339,13 @@ public final class Workspace {
     // MARK: - Acting
 
     /// Sends `text` (and a photo, first uploaded) to the bot's lead. It shows at once; a failure stays on it, to retry.
-    public func send(_ text: String, photo: Photo? = nil, to ref: ProjectRef) async {
+    /// Returns this message's failure, `nil` once it went: other messages failing meanwhile aren't its outcome.
+    @discardableResult
+    public func send(_ text: String, photo: Photo? = nil, to ref: ProjectRef) async -> String? {
         let id = newId()
         chats[ref, default: ChatLog()].outgoing.append(OutgoingMessage(id: id, text: text, photo: photo, failure: nil))
         await deliver(id, to: ref)
+        return chats[ref]?.outgoing.first { $0.id == id }?.failure
     }
 
     /// Sends a failed message again.

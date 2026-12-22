@@ -224,6 +224,86 @@ private func ids() -> () -> String {
         #expect(log.messages.filter { $0.text == "Status?" }.count == 1)
     }
 
+    @Test func readsABotsOpenAsksFreshWithoutOpeningItsChat() async throws {
+        // Only the approval still waits: the question that came with it was answered elsewhere meanwhile.
+        hub.answer("chat_history", #"{"messages":[{"messageId":"m6","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":7,"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z","item":{"kind":"command_approval","requestId":"Q7","machineId":"devbox","state":"open","gated":{"argv":["./deploy.sh","--prod"],"class":"prod_write","reason":"Deploy the stock changes","timeoutSec":600}}}],"moreBefore":false,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":90,"leadWorking":false,"needsYou":true}}"#)
+        let asks = try #require(await workspace.readOpenAsks(inventory))
+        #expect(asks.map(\.id) == ["m6#0"])
+        #expect(hub.calls("chat_history").first?["waiting"] == .bool(true))
+        // The chat stays as it was: not opened, not watched.
+        #expect(workspace.chats[inventory] == nil)
+        #expect(hub.watching.isEmpty)
+    }
+
+    /// What waits on the person comes only from what is known now: never from a read the chat has moved past, and
+    /// never "nothing" from what couldn't be read.
+    @Test func whatWaitsOnMeIsOnlyWhatIsKnownNow() async throws {
+        try await openInventory()
+        let page = try #require(workspace.chats[inventory])  // Its waiting read failed: the page alone.
+        var whole = page
+        whole.waitingRead = true
+        var loading = page
+        loading.loading = true
+        // Kim's ask (m5) isn't this person's.
+        let all = whole.openAsks
+        let asks = all.filter { $0.isFor(workspace.me) }
+        #expect(asks.map(\.id) == ["m2#1", "m6#0"])
+        let now = try #require(workspace.bot(inventory)?.chat)
+        let before = ProjectChatState(projectRef: inventory, lastSeq: now.lastSeq - 1, needsYou: true)
+
+        struct Row {
+            let name: String
+            let watched: ProjectRef?
+            let chats: [ProjectRef: ChatLog]
+            let read: WaitingOnMe.Read?
+            let asks: [String]
+            let checking: Bool
+            /// The bot's message revision now: a read is made at 0.
+            var revision = 0
+        }
+        let rows = [
+            Row(name: "an unopened bot's asks, read at its state, wait", watched: nil, chats: [:], read: .init(state: now, asks: all), asks: ["m2#1", "m6#0"], checking: false),
+            Row(name: "every ask waits, oldest first, not only the newest", watched: nil, chats: [:], read: .init(state: now, asks: [asks[1], asks[0]]), asks: ["m2#1", "m6#0"], checking: false),
+            Row(name: "a read from before the chat changed tells nothing", watched: nil, chats: [:], read: .init(state: before, asks: asks), asks: [], checking: true),
+            Row(name: "a failed read is unknown, not closed", watched: nil, chats: [:], read: .init(state: now, asks: nil), asks: [], checking: true),
+            Row(name: "no read yet is unknown", watched: nil, chats: [:], read: nil, asks: [], checking: true),
+            Row(name: "the chat on screen still loading is unknown", watched: inventory, chats: [inventory: loading], read: nil, asks: [], checking: true),
+            Row(name: "the page alone, without what waits behind it, is unknown", watched: inventory, chats: [inventory: page], read: nil, asks: [], checking: true),
+            Row(name: "until it loads, a read at its state stands", watched: inventory, chats: [inventory: loading], read: .init(state: now, asks: [asks[1]]), asks: ["m6#0"], checking: false),
+            Row(name: "the chat on screen, read whole, is the truth", watched: inventory, chats: [inventory: whole], read: .init(state: now, asks: []), asks: ["m2#1", "m6#0"], checking: false),
+            Row(name: "a loaded chat not on screen isn't kept live", watched: nil, chats: [inventory: whole], read: .init(state: now, asks: [asks[0]]), asks: ["m2#1"], checking: false),
+            Row(name: "a read from before a message changed tells nothing, though the chat state didn't move", watched: nil, chats: [:], read: .init(state: now, asks: asks), asks: [], checking: true, revision: 1),
+            Row(name: "an answer on the page outdates the read while what waits behind it is unread", watched: inventory, chats: [inventory: page], read: .init(state: now, asks: asks), asks: [], checking: true, revision: 1),
+        ]
+        for row in rows {
+            let reads = row.read.map { [inventory: $0] } ?? [:]
+            let waiting = WaitingOnMe.derive(bots: workspace.bots, chats: row.chats, reads: reads, revisions: [inventory: row.revision], me: workspace.me, watched: row.watched)
+            #expect(waiting.asks.map(\.id) == row.asks, "\(row.name)")
+            #expect(waiting.checking == (row.checking ? [inventory] : []), "\(row.name)")
+            #expect(waiting.more == max(0, row.asks.count - 1), "\(row.name)")
+        }
+    }
+
+    /// Any change to a bot's messages counts, open chat or not: a dismissal needn't move its chat state.
+    @Test func everyMessageChangeMovesTheBotsRevision() async throws {
+        #expect(workspace.revisions[inventory] == nil)
+        let dismissed = #"{"messageId":"m2","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":2,"author":"lead","state":"final","text":"?","createdAt":"2026-10-28T10:00:00Z"}"#
+        workspace.apply(.event(event(seq: 70, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m2","seq":2,"author":"lead","state":"final","message":\#(dismissed)}"#)))
+        // Too big for the event: still a change.
+        workspace.apply(.event(event(seq: 71, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m3","seq":3,"author":"human","state":"final"}"#)))
+        #expect(workspace.revisions[inventory] == 2)
+    }
+
+    @Test func aSendReportsItsOwnOutcomeNotAnOlderFailure() async throws {
+        try await openInventory()
+        hub.fail("chat_send", HubError(code: "disconnected", message: "The connection to the workspace dropped."))
+        #expect(await workspace.send("Status?", to: inventory) == "The connection to the workspace dropped.")
+        hub.answer("chat_send", #"{"message":{"messageId":"m9","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":9,"author":"human","state":"final","text":"Hello","createdAt":"2026-10-28T12:11:00Z"}}"#)
+        // The older failure stays to retry, and isn't this send's outcome.
+        #expect(await workspace.send("Hello", to: inventory) == nil)
+        #expect(workspace.chats[inventory]?.outgoing.map(\.text) == ["Status?"])
+    }
+
     @Test func aLiveEchoSettlesASendBeforeItsResult() async throws {
         try await openInventory()
         hub.fail("chat_send", HubError(code: "disconnected", message: "The connection to the workspace dropped."))

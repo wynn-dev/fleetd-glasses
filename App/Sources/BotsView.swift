@@ -36,6 +36,16 @@ struct BotsView: View {
             }
         }
         .background(Theme.ground)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if workspace.loaded, !workspace.bots.isEmpty {
+                VStack(spacing: 12) {
+                    HandsFreePanel(handsFree: model.handsFree, glassesConnected: model.glasses.status.isConnected)
+                        .padding(.horizontal, 12)
+                    TalkButton(handsFree: model.handsFree, available: model.voice.isAvailable)
+                }
+                .padding(.bottom, 8)
+            }
+        }
         .navigationTitle(workspace.paired.hubName)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -205,52 +215,6 @@ struct BotAvatar: View {
     private var initial: String {
         title.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "•"
     }
-}
-
-/// The glasses' state; tapping it connects them.
-struct GlassesChip: View {
-    let glasses: GlassesLink
-
-    var body: some View {
-        Button {
-            Task { await glasses.connect() }
-        } label: {
-            HStack(spacing: 6) {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "eyeglasses")
-                        .font(.subheadline.weight(.semibold))
-                    if glasses.status.isConnected {
-                        Circle()
-                            .fill(Theme.success)
-                            .frame(width: 7, height: 7)
-                            .offset(x: 3, y: -2)
-                    }
-                }
-                Text(words)
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(glasses.status.isConnected ? Theme.label : Theme.secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .fixedSize()
-        }
-        .buttonStyle(.plain)
-        .disabled(!canConnect)
-        .accessibilityLabel("Glasses: \(words)")
-    }
-
-    private var words: String {
-        switch glasses.status {
-        case .unavailable: "No glasses"
-        case .disconnected: "Connect"
-        case .connecting: "Connecting…"
-        case .connected(let name): name
-        }
-    }
-
-    private var canConnect: Bool { glasses.status == .disconnected }
 }
 
 enum Ago {

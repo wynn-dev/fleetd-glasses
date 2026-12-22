@@ -1,5 +1,6 @@
 import FleetdKit
 import Foundation
+import MediaPlayer
 import Observation
 import UIKit
 
@@ -23,6 +24,10 @@ final class AppModel {
     /// The bots list's navigation: the chat on screen, when one is.
     var path: [ProjectRef] = []
 
+    /// The hands-free loop of the paired workspace: what is said, what the leads say back, confirmations on the
+    /// glasses. A new one for each workspace.
+    private(set) var handsFree: HandsFree!
+
     @ObservationIgnored private let store: CredentialStore
     @ObservationIgnored private let pairer: Pairing
 
@@ -31,6 +36,12 @@ final class AppModel {
         self.glasses = glasses
         self.voice = voice
         self.pairer = pairer
+        handsFree = HandsFree(model: self, workspace: nil)
+        // A headset's (or the glasses') play/pause button is push-to-talk too.
+        MPRemoteCommandCenter.shared().togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.handsFree.talk() }
+            return .success
+        }
         if let paired = store.load() { connect(paired) }
     }
 
@@ -42,8 +53,21 @@ final class AppModel {
 
     // MARK: - Pairing
 
-    /// A link the app was opened with: `fleetd://pair?…` pairs; anything else is ignored.
+    /// A link the app was opened with: `fleetd://pair?…` pairs, Meta AI's `fleetdglasses://…` finishes registering the
+    /// glasses; anything else is ignored.
     func open(_ url: URL) {
+        if url.scheme == "fleetdglasses" {
+            #if targetEnvironment(simulator)
+            // `fleetdglasses://say?text=…`: an utterance as if heard, for a simulator with no microphone. Never on an
+            // iPhone, where any app or page could open it and speak for the wearer.
+            if url.host() == "say", let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "text" })?.value {
+                handsFree.simulate(text)
+                return
+            }
+            #endif
+            Task { _ = await glasses.handle(url) }
+            return
+        }
         guard let parsed = PairLink.parse(url.absoluteString) else { return }
         switch parsed {
         case .failure(let failure):
@@ -87,6 +111,8 @@ final class AppModel {
     func unpair() {
         workspace?.disconnect()
         workspace = nil
+        handsFree.close()
+        handsFree = HandsFree(model: self, workspace: nil)
         path = []
         store.clear()
         pairing = .idle
@@ -97,8 +123,10 @@ final class AppModel {
 
     private func connect(_ paired: PairedWorkspace) {
         let workspace = Workspace.connect(paired)
-        workspace.onLeadMessage = { [weak self] bot, message in self?.leadSaid(message, in: bot) }
+        workspace.onLeadMessage = { [weak self] bot, message in self?.handsFree.announce(message, from: bot) }
         self.workspace = workspace
+        handsFree.close()
+        handsFree = HandsFree(model: self, workspace: workspace)
     }
 
     /// The name the workspace lists this device under.
@@ -106,30 +134,9 @@ final class AppModel {
 
     // MARK: - Hands-free
 
-    /// A lead's reply arrived live: in the chat on screen it is spoken, and shown on the glasses with its ask's options.
-    private func leadSaid(_ message: ChatMessage, in bot: Bot) {
-        guard bot.ref == activeBot else { return }
-        let card = Self.card(for: message, from: bot)
-        guard !card.body.isEmpty else { return }
-        voice.speak(card.body)
-        glasses.show(card)
-    }
-
-    /// What a message says, glanceable: its words and its first question's options.
-    static func card(for message: ChatMessage, from bot: Bot) -> GlassesCard {
-        var lines: [String] = []
-        var options: [String] = []
-        for bubble in message.bubbles {
-            switch bubble {
-            case .words(let words, _):
-                lines.append(words)
-            case .ask(let question, let opts, _, let dismissed) where !dismissed:
-                lines.append(question)
-                if options.isEmpty { options = opts }
-            default:
-                break
-            }
-        }
-        return GlassesCard(title: bot.title, body: lines.joined(separator: "\n\n"), options: options)
+    /// Puts a bot's chat on screen, as the one spoken to.
+    func go(to ref: ProjectRef) {
+        guard path.last != ref else { return }
+        path = [ref]
     }
 }

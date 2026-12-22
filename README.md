@@ -6,6 +6,30 @@ Run your fleetd bots hands-free from Meta Ray-Ban Display glasses: pair the iPho
 
 On the workspace's computer run `fleetd pair` (or choose **Pair a Phone** in the desktop app), then scan the code, paste the pairing link, or type the address and code. The app keeps the workspace's key in the Keychain.
 
+## Hands-free
+
+Pinch on the Neural Band (or press the glasses' button, the phone's mic, a headset's play button) and talk:
+
+| Say | It does |
+| --- | --- |
+| "How's the build going?" | Sends it to the chat on screen's lead, at once |
+| "Tell inventory to restock the blue mugs" | Sends it to inventory's lead, and opens that chat |
+| "Switch to QA" | Opens QA's chat and reads out what waits there |
+| "Option two" · "Approve" · "Lean" | Answers the ask on the display, once confirmed |
+| "Take a picture and ask what's wrong with this wiring" | Takes a photo with the glasses, sends it with the words once confirmed |
+| "Repeat" · "Status" · "Cancel" | Says the last reply again · what waits and what works · stops |
+
+Leads' replies in the chat on screen, and asks from any bot waiting on you, are spoken through the glasses and shown on
+their display, an ask's answers as buttons. Answering an ask and sending a photo wait for one confirmation, a pinch on
+the glasses (or Confirm, or "yes"), so a misheard word never approves anything. Plain messages go at once.
+
+The first time, tap the glasses chip: it walks through Meta AI's developer mode and connecting. On a simulator the app
+uses Meta's mock Ray-Ban Display instead; in a debug build the chip's sheet has a Developer section to switch to it on
+an iPhone, press the mock display's buttons, and say a line without a microphone
+(on a simulator, `xcrun simctl openurl booted "fleetdglasses://say?text=tell%20inventory%20hello"` does the same).
+
+![Talking to inventory, a reply held while a photo waits, answering QA's ask and sending a photo, on the simulator with Meta's mock glasses](docs/hands-free.jpg)
+
 ## Build
 
 ```sh

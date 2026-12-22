@@ -22,6 +22,10 @@ settings:
 packages:
   FleetdKit:
     path: Packages/FleetdKit
+  GlassesKit:
+    path: Packages/GlassesKit
+  VoiceKit:
+    path: Packages/VoiceKit
 
 targets:
   FleetdGlasses:
@@ -32,6 +36,8 @@ targets:
       - App/Resources
     dependencies:
       - package: FleetdKit
+      - package: GlassesKit
+      - package: VoiceKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: sh.fleetd.glasses

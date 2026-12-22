@@ -17,6 +17,8 @@ public struct OpenAsk: Identifiable, Equatable, Sendable {
     public let kind: Kind
     /// The person it is for, when the lead named one: only they answer it.
     public let `for`: PersonRef?
+    /// When the lead asked: the oldest is answered first.
+    public var createdAt: String = ""
 
     public var id: String { "\(messageId)#\(part)" }
 
@@ -45,7 +47,7 @@ public enum OpenAsks {
         var approvals: [(seq: Int, ask: OpenAsk)] = []
         for message in messages.sorted(by: { $0.seq < $1.seq }) where message.history == nil {
             if case .approval(let approval)? = message.item, approval.isOpen {
-                approvals.append((message.seq, OpenAsk(project: message.projectRef, messageId: message.messageId, part: 0, question: approval.title, kind: .approval(approval), for: message.for)))
+                approvals.append((message.seq, OpenAsk(project: message.projectRef, messageId: message.messageId, part: 0, question: approval.title, kind: .approval(approval), for: message.for, createdAt: message.createdAt)))
             }
             if message.author == "human" {
                 if let target = message.replyTo {
@@ -59,7 +61,7 @@ public enum OpenAsks {
                 for (index, part) in (message.parts ?? []).enumerated() {
                     guard case .ask(let question, let options)? = part.block, part.dismissed != true else { continue }
                     var entry = open[message.messageId] ?? ([:], message.for?.personId, message.seq)
-                    entry.ask[index] = OpenAsk(project: message.projectRef, messageId: message.messageId, part: index, question: question, kind: .question(options: options), for: message.for)
+                    entry.ask[index] = OpenAsk(project: message.projectRef, messageId: message.messageId, part: index, question: question, kind: .question(options: options), for: message.for, createdAt: message.createdAt)
                     open[message.messageId] = entry
                 }
             }
