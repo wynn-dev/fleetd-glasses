@@ -72,7 +72,9 @@ import Testing
     @Test func largeNumbersKeepEveryDigit() {
         let chart = Chart(form: .bar, x: ["Mon", "Tue"], series: [.init(name: "Shop", values: [1_234_567, 1_234_568])])
         #expect(chart.table.rows == [["Mon", "1,234,567"], ["Tue", "1,234,568"]])
-        #expect([0.1 + 0.2, 4.5, -98_765_432.25].map(Chart.number) == ["0.3", "4.5", "-98,765,432.25"])
+        #expect([1_234_567_890_123_456, 1_234_567_890_123_457].map(Chart.number) == ["1,234,567,890,123,456", "1,234,567,890,123,457"])
+        #expect([0.1, 0.1234567890123456, 0.1234567890123457].map(Chart.number) == ["0.1", "0.1234567890123456", "0.1234567890123457"])
+        #expect([4.5, 1.8, -98_765_432.25, 1e15, 0].map(Chart.number) == ["4.5", "1.8", "-98,765,432.25", "1,000,000,000,000,000", "0"])
     }
 
     @Test func aPullRequestGoesByItsTitleNow() {

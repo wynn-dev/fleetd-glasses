@@ -294,6 +294,10 @@ final class HandsFree {
         case .send(let text, let name):
             guard let bot = target(named: name, addressee) else { return }
             model.go(to: bot.ref)
+            // While a sign-in, a code or an import waits there, what is said may be the secret itself: it stays here.
+            if let handoff = workspace.chats[bot.ref]?.messages.last(where: { $0.handoff?.isOpen == true })?.handoff {
+                return report("Not sent. Finish this in the fleetd app first: \(handoff.title).", speak: true, on: bot.title)
+            }
             // Any message to a lead answers the question it has waiting: so it needs a yes, like any other answer, and
             // an option misheard or said loosely ("run one") can't close the question by accident.
             let answering = answered(by: bot.ref, now)

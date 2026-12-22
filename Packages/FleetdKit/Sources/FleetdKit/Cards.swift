@@ -75,7 +75,7 @@ public struct Chart: Equatable, Sendable {
 
     /// Every digit it was given: two numbers never read alike.
     public static func number(_ value: Double) -> String {
-        value.formatted(.number.precision(.significantDigits(1...15)).locale(Locale(identifier: "en_US")))
+        value.formatted(.number.precision(.significantDigits(1...17)).locale(Locale(identifier: "en_US")))
     }
 }
 

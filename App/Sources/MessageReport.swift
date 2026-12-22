@@ -25,7 +25,14 @@ struct ReportCard: View {
         }
         .buttonStyle(CardPress())
         .accessibilityHint("Opens the report")
-        .sheet(item: $opened) { ReportSheet(report: $0, workspace: workspace, project: project) }
+        .report($opened, workspace: workspace, project: project)
+    }
+}
+
+extension View {
+    /// Opens a report over the whole screen.
+    func report(_ opened: Binding<ReportRef?>, workspace: Workspace, project: ProjectRef) -> some View {
+        fullScreenCover(item: opened) { ReportSheet(report: $0, workspace: workspace, project: project) }
     }
 }
 
@@ -102,7 +109,7 @@ struct PageView: View {
             linked = link
             return .handled
         })
-        .sheet(item: $linked) { ReportSheet(report: $0, workspace: workspace, project: project) }
+        .report($linked, workspace: workspace, project: project)
     }
 }
 

@@ -1,5 +1,7 @@
+import FleetdKit
 import Foundation
 import Network
+import SwiftUI
 import Testing
 import WebKit
 @testable import FleetdGlasses
@@ -44,6 +46,22 @@ import WebKit
 
     private func until(_ done: () async -> Bool) async throws {
         for _ in 0..<100 { if await done() { return }; try await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    @Test func aReportOpensOverTheWholeScreen() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let workspace = Workspace(paired: PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme"), hub: FakeHub())
+        let project = ProjectRef(machineId: "devbox", projectId: "inventory")
+        let host = UIHostingController(rootView: Color.clear.report(.constant(ReportRef(name: "stock")), workspace: workspace, project: project))
+        window.rootViewController = host
+        window.isHidden = false
+        try await until { host.presentedViewController?.view.window != nil }
+        let report = try #require(host.presentedViewController)
+        #expect([.fullScreen, .overFullScreen].contains(report.modalPresentationStyle))
+        #expect(report.view.bounds.size == window.bounds.size)
+        window.isHidden = true
+        window.rootViewController = nil
     }
 
     @Test func aPageLoadsNothing() async throws {

@@ -18,7 +18,8 @@ import Testing
         #"{"messageId":"m1","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":1,"author":"lead","state":"final","createdAt":"2026-10-28T12:00:00Z",\#(fields)}"#
     }
 
-    @Test(arguments: asks) func theGlassesSayWhereToFinishIt(fields: String, first: String) async throws {
+    @Test(arguments: asks, ["123456", "Tell inventory 123456"]) func theGlassesSayWhereToFinishItAndSendNothing(ask: (fields: String, first: String), said: String) async throws {
+        let (fields, first) = ask
         let hub = FakeHub()
         let workspace = Workspace(paired: PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme"), hub: hub)
         workspace.apply(.snapshot(try JSONDecoder().decode(FleetSnapshot.self, from: fixture("snapshot"))))
@@ -27,18 +28,20 @@ import Testing
         await workspace.open(inventory)
 
         let glasses = FakeGlasses()
-        let model = AppModel(store: MemoryCredentialStore(), glasses: glasses, voice: FakeVoice(said: "123456"))
+        let voice = FakeVoice(said: said)
+        let model = AppModel(store: MemoryCredentialStore(), glasses: glasses, voice: voice)
         model.path = [inventory]
         let handsFree = HandsFree(model: model, workspace: workspace)
         defer { handsFree.close() }
         handsFree.announce(try #require(workspace.chats[inventory]?.messages.first), from: try #require(workspace.bot(inventory)))
         #expect(glasses.shown?.text.first == first)
 
-        // What is said goes as a message like any other: it is told to answer nothing, and replies to nothing.
+        // What is said may be the code itself: it goes nowhere, and they hear where it belongs.
         handsFree.talk()
-        for _ in 0..<200 where handsFree.pending == nil && hub.calls("chat_send").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<200 where !voice.spoken.contains(where: { $0.hasPrefix("Not sent.") }) && hub.calls("chat_send").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(handsFree.pending == nil)
-        #expect(hub.calls("chat_send").count == 1 && hub.calls("chat_send").first?["replyTo"] == nil)
+        #expect(hub.calls("chat_send").isEmpty)
+        #expect(voice.spoken.last?.hasPrefix("Not sent. Finish this in the fleetd app first: ") == true)
     }
 
     @Test(arguments: asks) func theChatShowsItOnlyWhileItIsOpen(fields: String, first: String) throws {

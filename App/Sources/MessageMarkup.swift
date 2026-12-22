@@ -38,7 +38,7 @@ struct MarkupBubble: View {
             report = markup.reports.first { $0.name == link.name && $0.bot == link.bot && $0.version == link.version } ?? link
             return .handled
         })
-        .sheet(item: $report) { ReportSheet(report: $0, workspace: workspace, project: project) }
+        .report($report, workspace: workspace, project: project)
     }
 
     enum Section: Equatable {
