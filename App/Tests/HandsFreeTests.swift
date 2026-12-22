@@ -17,6 +17,19 @@ import Testing
         let sent: String?
         /// The words sent to the lead once the person says yes, if any.
         var afterYes: String? = nil
+        /// What inventory has waiting as the person talks.
+        var waits: Waits = .question
+        /// The lead asks something new between the prompt and the yes: the yes then asks again, once.
+        var askedAgain: String? = nil
+    }
+
+    enum Waits {
+        /// The dev block's question, and the deploy's approval.
+        case question
+        /// Only the deploy's approval: a message doesn't decide that.
+        case approvalOnly
+        /// Unknown: the read of what waits behind the chat failed.
+        case unread
     }
 
     @Test(arguments: [
@@ -24,14 +37,18 @@ import Testing
         Row(name: "an option of the ask waiting while a reply holds the display still answers it", replyShown: true, said: "Option two", confirming: "Full", sent: nil),
         Row(name: "anything else would close the ask, so it waits for a yes", replyShown: true, said: "How's the build going", confirming: "“How's the build going”\nThis answers its question.", sent: nil, afterYes: "How's the build going"),
         Row(name: "words that match no option clearly wait for a yes too", replyShown: false, said: "Run one", confirming: "“Run one”\nThis answers its question.", sent: nil, afterYes: "Run one"),
+        Row(name: "with only an approval waiting a message goes at once", replyShown: false, said: "Deny the deploy", confirming: nil, sent: "Deny the deploy", waits: .approvalOnly),
+        Row(name: "while what waits is unknown a message waits for a yes", replyShown: false, said: "Run one", confirming: "“Run one”\nIt may have a question waiting: this would answer it.", sent: nil, afterYes: "Run one", waits: .unread),
+        Row(name: "a question come since the prompt is asked about before anything goes", replyShown: false, said: "Run one", confirming: "“Run one”\nThis answers its question.", sent: nil, afterYes: "Run one", askedAgain: "“Run one”\nThis answers its 2 questions."),
     ])
     func aSpokenAnswerIsForTheAskWaitingNow(row: Row) async throws {
         let hub = FakeHub()
         let workspace = Workspace(paired: PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme"), hub: hub)
         workspace.apply(.snapshot(try JSONDecoder().decode(FleetSnapshot.self, from: fixture("snapshot"))))
         // The page, then what waits behind it.
-        hub.answer("chat_history", try fixture("chat_history"))
-        hub.answer("chat_history", try fixture("chat_history"))
+        let history = try row.waits == .approvalOnly ? fixture("chat_history", without: ["m2", "m5"]) : fixture("chat_history")
+        hub.answer("chat_history", history)
+        if row.waits != .unread { hub.answer("chat_history", history) }
         await workspace.open(inventory)
 
         let glasses = FakeGlasses()
@@ -47,7 +64,9 @@ import Testing
             handsFree.announce(reply, from: bot)
         }
         handsFree.entered(inventory)
-        #expect(glasses.shown?.body == (row.replyShown ? "Here is the chart." : "How big should the dev block be?"), "\(row.name)")
+        if row.waits == .question {
+            #expect(glasses.shown?.body == (row.replyShown ? "Here is the chart." : "How big should the dev block be?"), "\(row.name)")
+        }
 
         handsFree.talk()
         for _ in 0..<200 where handsFree.pending == nil && hub.calls("chat_send").isEmpty {
@@ -63,6 +82,12 @@ import Testing
         }
         #expect(sent() == (row.sent.map { [$0] } ?? []), "\(row.name)")
 
+        if let askedAgain = row.askedAgain {
+            workspace.apply(.event(try JSONDecoder().decode(HubEvent.self, from: Data(newQuestion.utf8))))
+            await handsFree.confirm()
+            #expect(sent().isEmpty, "\(row.name)")
+            #expect(handsFree.pending?.detail == askedAgain, "\(row.name)")
+        }
         if let afterYes = row.afterYes {
             await handsFree.confirm()
             #expect(sent() == [afterYes], "\(row.name)")
@@ -73,6 +98,19 @@ import Testing
 private let inventory = ProjectRef(machineId: "devbox", projectId: "inventory")
 
 private final class Marker {}
+
+/// Inventory's lead asks a second question, live.
+private let newQuestion = #"""
+{"seq":70,"type":"chat.message","at":"2026-10-28T12:05:00Z","data":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m9","seq":8,"author":"lead","state":"final","message":{"messageId":"m9","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":8,"author":"lead","state":"final","text":"Which shelf first?","createdAt":"2026-10-28T12:05:00Z","parts":[{"start":0,"end":18,"block":{"v":1,"kind":"ask","question":"Which shelf first?","options":["Top","Bottom"]}}]}}}
+"""#
+
+/// A fixture with some of its messages left out.
+private func fixture(_ name: String, without ids: Set<String>) throws -> Data {
+    var json = try #require(try JSONSerialization.jsonObject(with: fixture(name)) as? [String: Any])
+    let messages = try #require(json["messages"] as? [[String: Any]])
+    json["messages"] = messages.filter { !ids.contains($0["messageId"] as? String ?? "") }
+    return try JSONSerialization.data(withJSONObject: json)
+}
 
 private func fixture(_ name: String) throws -> Data {
     let url = try #require(Bundle(for: Marker.self).url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))

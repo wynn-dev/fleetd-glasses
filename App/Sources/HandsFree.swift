@@ -23,8 +23,9 @@ final class HandsFree {
         enum Action: Equatable {
             case answer(OpenAsk, option: String)
             case photo(Data, caption: String, to: ProjectRef)
-            /// Words for a lead whose ask waits: a message closes the ask, so it goes only after a yes.
-            case message(String, to: ProjectRef)
+            /// Words for a lead with a question waiting, or maybe waiting: a message answers it, so it goes only after
+            /// a yes, and only while what it answers is still what the person was asked about.
+            case message(String, to: ProjectRef, answering: Answered)
         }
 
         let id = UUID()
@@ -36,6 +37,15 @@ final class HandsFree {
         let action: Action
         /// The bot it goes to.
         let bot: String
+    }
+
+    /// The questions a message to a bot would answer: those known waiting, and whether more may wait unseen (its asks
+    /// are still being read, or the read failed). An approval isn't among them: a message doesn't decide it.
+    struct Answered: Equatable {
+        let questions: Set<String>
+        let unknown: Bool
+
+        var isEmpty: Bool { questions.isEmpty && !unknown }
     }
 
     /// What the person is saying now: the words so far, while listening.
@@ -222,10 +232,11 @@ final class HandsFree {
         case .send(let text, let name):
             guard let bot = target(named: name) else { return }
             model.go(to: bot.ref)
-            // Any message to a lead answers the ask it has waiting: so it needs a yes, like any other answer, and an
-            // option misheard or said loosely ("run one") can't close the ask by accident.
-            if now.asks.contains(where: { $0.project == bot.ref }) {
-                return requestConfirmation(Confirmation(question: "Send as a message to \(bot.title)?", detail: "“\(text)”\nThis answers its question.", image: nil, action: .message(text, to: bot.ref), bot: bot.title))
+            // Any message to a lead answers the question it has waiting: so it needs a yes, like any other answer, and
+            // an option misheard or said loosely ("run one") can't close the question by accident.
+            let answering = answered(by: bot.ref, now)
+            if !answering.isEmpty {
+                return requestConfirmation(messageConfirmation(text, to: bot.ref, bot: bot.title, answering: answering))
             }
             // A reply quicker than the send's own result comes after "Sent", not under it.
             busy = true
@@ -297,6 +308,20 @@ final class HandsFree {
         case .question(let options): .choice(options)
         case .approval: .approval
         }
+    }
+
+    private func answered(by ref: ProjectRef, _ now: WaitingOnMe) -> Answered {
+        let questions = now.asks.filter { ask in
+            guard ask.project == ref, case .question = ask.kind else { return false }
+            return true
+        }
+        return Answered(questions: Set(questions.map(\.id)), unknown: now.checking.contains(ref))
+    }
+
+    private func messageConfirmation(_ text: String, to ref: ProjectRef, bot: String, answering: Answered) -> Confirmation {
+        let count = answering.questions.count
+        let why = count == 0 ? "It may have a question waiting: this would answer it." : count == 1 ? "This answers its question." : "This answers its \(count) questions."
+        return Confirmation(question: "Send as a message to \(bot)?", detail: "“\(text)”\n\(why)", image: nil, action: .message(text, to: ref, answering: answering), bot: bot)
     }
 
     /// An answer heard or picked: it waits for the person's confirmation.
@@ -434,7 +459,12 @@ final class HandsFree {
                 glasses.show(GlassesCard(title: confirmation.bot, body: "Photo sent"))
                 voice.say("Sent.")
             }
-        case .message(let text, let ref):
+        case .message(let text, let ref, let answering):
+            // A question come, or found, since the person was asked: they say yes to what it answers now.
+            let now = answered(by: ref, waiting)
+            if now != answering, !now.isEmpty {
+                return requestConfirmation(messageConfirmation(text, to: ref, bot: confirmation.bot, answering: now))
+            }
             model.go(to: ref)
             let failed = await workspace.send(text, to: ref)
             guard live else { return }
