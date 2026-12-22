@@ -222,7 +222,7 @@ private struct MessageRow: View {
                     .padding(.horizontal, 24)
             } else {
                 ForEach(Array(message.bubbles.enumerated()), id: \.offset) { _, bubble in
-                    view(bubble)
+                    MessageBubble(message: message, bubble: bubble, workspace: workspace, open: open, answers: answers)
                 }
                 if awaited {
                     Label("Waiting on your answer", systemImage: "arrowshape.turn.up.left")
@@ -238,96 +238,9 @@ private struct MessageRow: View {
     }
 
     private var mine: Bool { message.author == "human" }
-
-    @ViewBuilder private func view(_ bubble: Bubble) -> some View {
-        switch bubble {
-        case .words(let words, _):
-            WordsBubble(words: words, mine: mine, streaming: !message.isFinal)
-        case .ask(let question, let options, let part, let dismissed):
-            AskRecord(question: question, options: options, waitingOn: open["\(message.messageId)#\(part)"], dismissed: dismissed, answer: answers["\(message.messageId)#\(part)"])
-        case .image(let attachmentId):
-            RemoteImage(workspace: workspace, ref: message.projectRef, attachmentId: attachmentId)
-        case .file(let attachment):
-            Label(attachment.name, systemImage: "doc")
-                .font(.subheadline)
-                .foregroundStyle(Theme.secondary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Theme.bubble, in: .rect(cornerRadius: 18, style: .continuous))
-        case .unshown(let kind):
-            Label("A \(kind) card: open it on the desktop", systemImage: "rectangle.on.rectangle")
-                .font(.footnote)
-                .foregroundStyle(Theme.tertiary)
-                .padding(.vertical, 4)
-        }
-    }
 }
 
-struct WordsBubble: View {
-    let words: String
-    let mine: Bool
-    var streaming = false
-
-    var body: some View {
-        Text(Markdown.inline(words))
-            .font(.body)
-            .foregroundStyle(mine ? Theme.onMine : Theme.label)
-            .tint(mine ? Theme.onMine : Color(light: 0x1D5FD3, dark: 0x74A6FF))
-            .textSelection(.enabled)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(mine ? Theme.mine : Theme.bubble, in: .rect(cornerRadius: 20, style: .continuous))
-            .padding(mine ? .leading : .trailing, mine ? 56 : 32)
-            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-            .opacity(streaming ? 0.85 : 1)
-    }
-}
-
-enum Markdown {
-    /// Bold, italics, code and links, with the text's own line breaks.
-    static func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
-    }
-}
-
-// MARK: - Pictures, sending, working
-
-private struct RemoteImage: View {
-    let workspace: Workspace
-    let ref: ProjectRef
-    let attachmentId: String
-    @State private var image: UIImage?
-    @State private var failed = false
-
-    var body: some View {
-        Group {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-            } else {
-                Theme.bubble
-                    .aspectRatio(4 / 3, contentMode: .fit)
-                    .overlay {
-                        if failed {
-                            Image(systemName: "photo").foregroundStyle(Theme.tertiary)
-                        } else {
-                            ProgressView()
-                        }
-                    }
-            }
-        }
-        .frame(maxWidth: 240, maxHeight: 320)
-        .clipShape(.rect(cornerRadius: 18, style: .continuous))
-        .task(id: attachmentId) {
-            if let data = await workspace.image(attachmentId, in: ref, maxSide: 720), let image = UIImage(data: data) {
-                self.image = image
-            } else {
-                failed = true
-            }
-        }
-    }
-}
+// MARK: - Sending, working
 
 private struct OutgoingRow: View {
     let outgoing: OutgoingMessage
