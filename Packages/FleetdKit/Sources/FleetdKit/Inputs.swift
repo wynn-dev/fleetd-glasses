@@ -6,15 +6,40 @@ struct ChatHistoryInput: Encodable {
     let projectRef: ProjectRef
     var before: Int?
     var after: Int?
+    /// A page around this message, wherever it is.
+    var around: String?
     var limit: Int?
     /// Only what waits on a person: open cards and unanswered questions, however far back.
     var waiting: Bool?
 }
 
+/// A message, and all the workspace said of it: kept on the phone as it came, for a newer app to read whole.
+struct HubMessage: Decodable, Sendable {
+    let message: ChatMessage
+    let raw: JSONValue
+
+    init(from decoder: Decoder) throws {
+        message = try ChatMessage(from: decoder)
+        raw = try JSONValue(from: decoder)
+    }
+
+    /// When it last changed.
+    static func changed(_ raw: JSONValue) -> Date? {
+        (raw["updatedAt"] ?? raw["createdAt"])?.string.flatMap(Timestamp.date)
+    }
+}
+
 struct ChatHistoryOutput: Decodable {
-    let messages: [ChatMessage]
+    let page: [HubMessage]
     let moreBefore: Bool
     let state: ProjectChatState
+    var messages: [ChatMessage] { page.map(\.message) }
+
+    private enum CodingKeys: String, CodingKey { case page = "messages", moreBefore, state }
+
+    init(page: [HubMessage], moreBefore: Bool, state: ProjectChatState) {
+        (self.page, self.moreBefore, self.state) = (page, moreBefore, state)
+    }
 }
 
 struct ChatSendInput: Encodable {
@@ -28,7 +53,7 @@ struct ChatSendInput: Encodable {
 }
 
 struct ChatSendOutput: Decodable {
-    let message: ChatMessage
+    let message: HubMessage
     /// Why the lead doesn't have it yet, with the fix.
     let leadWaiting: String?
 }
@@ -85,6 +110,9 @@ struct NoInput: Encodable {}
 struct HubInfoOutput: Decodable {
     let me: PersonRef?
 }
+
+/// The most messages one `chat_history` page holds.
+let chatHistoryMost = 100
 
 /// The largest piece `attachment_part` and `attachment_put` take in one call (`ATTACHMENT_PART_BYTES`).
 public let attachmentPartBytes = 524_288

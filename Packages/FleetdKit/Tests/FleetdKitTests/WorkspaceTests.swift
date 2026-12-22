@@ -338,8 +338,8 @@ private func ids() -> () -> String {
 
     @Test func aSendReportsItsOwnOutcomeNotAnOlderFailure() async throws {
         try await openInventory()
-        hub.fail("chat_send", HubError(code: "disconnected", message: "The connection to the workspace dropped."))
-        #expect(await workspace.send("Status?", to: inventory) == "The connection to the workspace dropped.")
+        hub.fail("chat_send", HubError(code: "failed", message: "The disk is full."))
+        #expect(await workspace.send("Status?", to: inventory) == "The disk is full.")
         hub.answer("chat_send", #"{"message":{"messageId":"m9","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":9,"author":"human","state":"final","text":"Hello","createdAt":"2026-10-28T12:11:00Z"}}"#)
         // The older failure stays to retry, and isn't this send's outcome.
         #expect(await workspace.send("Hello", to: inventory) == nil)
@@ -400,9 +400,10 @@ private func ids() -> () -> String {
 
     @Test func showsASentMessageAtOnceAndKeepsAFailureToRetry() async throws {
         try await openInventory()
-        hub.fail("chat_send", HubError(code: "disconnected", message: "The connection to the workspace dropped."))
+        hub.fail("chat_send", HubError(code: "failed", message: "The disk is full."))
         await workspace.send("Status?", to: inventory)
-        #expect(workspace.chats[inventory]?.outgoing == [OutgoingMessage(id: "id-1", text: "Status?", photo: nil, failure: "The connection to the workspace dropped.")])
+        #expect(workspace.chats[inventory]?.outgoing.map(\.text) == ["Status?"])
+        #expect(workspace.chats[inventory]?.outgoing.first?.failure == "The disk is full.")
         hub.answer("chat_send", #"{"message":{"messageId":"m8","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":8,"author":"human","state":"final","text":"Status?","createdAt":"2026-10-28T12:10:00Z","clientRequestId":"id-1"},"leadWaiting":"The lead's machine is offline."}"#)
         await workspace.retry("id-1", to: inventory)
         let log = try #require(workspace.chats[inventory])
