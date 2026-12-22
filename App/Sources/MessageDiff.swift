@@ -101,58 +101,78 @@ enum DiffInk {
     static let removed = Color(light: 0xCF222E, dark: 0xF85149)
 }
 
-/// A diff's lines, coloured across the whole width and scrolling sideways together.
+/// A diff's lines, coloured across the whole width and scrolling sideways together. Drawn a stretch at a time: every line
+/// is as tall as the next, so one text and the bands behind it do for many.
 struct DiffLines: View {
+    private static let stretch = 40
+
     let lines: [DiffLine]
     let room: CGFloat
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        ScrollView(.horizontal) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                    row(line, first: index == 0)
+        let _ = size
+        // A change that starts at its first line needs no gap before it.
+        let shown = lines.first.map { $0.kind == .hunk && $0.text.isEmpty } == true ? Array(lines.dropFirst()) : lines
+        let wide = CGFloat((shown.map { DiffStretch.words($0).count }.max() ?? 0) + 4) * Mono.letter(.caption1) + 14
+        Sideways(fits: wide <= room && shown.allSatisfy { $0.text.utf8.allSatisfy { $0 < 127 } }) {
+            Group {
+                if shown.count <= Self.stretch {
+                    DiffStretch(lines: shown)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(stride(from: 0, to: shown.count, by: Self.stretch)), id: \.self) { from in
+                            DiffStretch(lines: Array(shown[from..<min(from + Self.stretch, shown.count)]))
+                        }
+                    }
                 }
             }
-            .frame(width: max(room, width))
+            .frame(width: max(room, wide))
         }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
+}
 
-    /// As wide as its longest line: every letter of this font is as wide as the next.
-    private var width: CGFloat {
-        let font = UIFont.monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .regular)
-        let letter = ("0" as NSString).size(withAttributes: [.font: font]).width
-        return CGFloat(lines.map { $0.text.replacingOccurrences(of: "\t", with: "    ").count }.max() ?? 0) * letter + 48
-    }
+private struct DiffStretch: View {
+    let lines: [DiffLine]
 
-    @ViewBuilder private func row(_ line: DiffLine, first: Bool) -> some View {
-        if line.kind == .hunk {
-            // Where a stretch starts: only a gap, and what function it is in.
-            Text(line.text.isEmpty ? " " : line.text)
-                .font(.caption2.monospaced())
-                .foregroundStyle(Theme.tertiary)
-                .padding(.leading, 30)
-                .frame(height: first && line.text.isEmpty ? 0 : nil)
-                .clipped()
-                .padding(.vertical, first && line.text.isEmpty ? 0 : 3)
-                .accessibilityHidden(true)
-        } else {
-            HStack(spacing: 0) {
-                Text(line.kind == .add ? "+" : line.kind == .del ? "−" : " ")
-                    .foregroundStyle(line.kind == .add ? DiffInk.added : DiffInk.removed)
-                    .frame(width: 30)
-                Text(line.text.isEmpty ? " " : line.text.replacingOccurrences(of: "\t", with: "    "))
-                    .foregroundStyle(line.kind == .context ? Theme.secondary : Theme.label)
-                    .fixedSize()
-                Spacer(minLength: 14)
-            }
+    var body: some View {
+        let tall = (Mono.font(.caption1).lineHeight + 3).rounded(.up)
+        Text(text)
             .font(.caption.monospaced())
-            .padding(.vertical, 1.5)
-            .background(line.kind == .add ? DiffInk.added.opacity(0.13) : line.kind == .del ? DiffInk.removed.opacity(0.12) : .clear, in: Rectangle())
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel((line.kind == .add ? "Added: " : line.kind == .del ? "Removed: " : "") + line.text)
+            .lineHeight(.exact(points: tall))
+            .fixedSize()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: tall * CGFloat(lines.count), alignment: .top)
+            .background {
+                Canvas { canvas, size in
+                    for (at, line) in lines.enumerated() where line.kind == .add || line.kind == .del {
+                        let band = CGRect(x: 0, y: tall * CGFloat(at), width: size.width, height: tall)
+                        canvas.fill(Path(band), with: .color(line.kind == .add ? DiffInk.added.opacity(0.13) : DiffInk.removed.opacity(0.12)))
+                    }
+                }
+            }
+            .accessibilityRepresentation {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(lines.indices, id: \.self) { at in
+                        Text((lines[at].kind == .add ? "Added: " : lines[at].kind == .del ? "Removed: " : "") + lines[at].text).frame(height: tall)
+                    }
+                }
+            }
+    }
+
+    static func words(_ line: DiffLine) -> String { line.text.replacingOccurrences(of: "\t", with: "    ") }
+
+    /// Each line after its sign. Where a stretch starts there is only what function it is in, or a gap.
+    private var text: AttributedString {
+        var all = AttributedString()
+        for (at, line) in lines.enumerated() {
+            var sign = AttributedString(line.kind == .add ? " +  " : line.kind == .del ? " −  " : "    ")
+            sign.foregroundColor = line.kind == .add ? DiffInk.added : DiffInk.removed
+            var words = AttributedString(Self.words(line) + (at + 1 < lines.count ? "\n" : ""))
+            words.foregroundColor = line.kind == .hunk ? Theme.tertiary : line.kind == .context ? Theme.secondary : Theme.label
+            all += sign + words
         }
+        return all
     }
 }
 

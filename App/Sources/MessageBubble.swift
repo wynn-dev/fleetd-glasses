@@ -161,21 +161,116 @@ struct RowCard<Icon: View>: View {
                 .font(.title3)
                 .frame(width: max(40, tile), height: max(40, tile))
                 .background(Theme.fill, in: .rect(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.label)
-                    .lineLimit(roomy ? 2 : titleLines, reservesSpace: roomy)
-                    .multilineTextAlignment(.leading)
-                detail
-                    .font(.footnote)
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
+            ZStack(alignment: .leading) {
+                if roomy { words(" \n ", lines: 2).hidden() }
+                words(title, lines: roomy ? 2 : titleLines)
             }
             Spacer(minLength: 0)
         }
         .card(padding: 12)
         .contentShape(.rect)
+    }
+
+    private func words(_ title: String, lines: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.label)
+                .lineLimit(lines)
+                .multilineTextAlignment(.leading)
+            detail
+                .font(.footnote)
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
+extension ProposedViewSize {
+    /// Less wide, and as tall as it takes.
+    func narrowed(by width: CGFloat) -> ProposedViewSize { ProposedViewSize(width: self.width.map { max(0, $0 - width) }, height: nil) }
+}
+
+/// Offers what it holds less room than it has, and is itself only as wide as that: no empty side to touch or lift.
+struct Narrowed: Layout {
+    let by: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { subviews.first?.sizeThatFits(proposal.narrowed(by: by)) ?? .zero }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: proposal.narrowed(by: by))
+    }
+}
+
+/// One under another, each measured once. A stack asks what it holds for its size many times over, and lists in lists
+/// multiply that.
+struct Column: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(proposal.narrowed(by: 0)) }
+        return CGSize(width: sizes.map(\.width).max() ?? 0, height: sizes.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, sizes.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for view in subviews {
+            view.place(at: CGPoint(x: bounds.minX, y: y), proposal: proposal.narrowed(by: 0))
+            y += view.sizeThatFits(proposal.narrowed(by: 0)).height + spacing
+        }
+    }
+}
+
+/// A list item: its mark, and its words beside it.
+struct Marked: Layout {
+    var gap: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let mark = subviews[0].sizeThatFits(.unspecified)
+        let words = subviews[1].sizeThatFits(proposal.narrowed(by: mark.width + gap))
+        return CGSize(width: mark.width + gap + words.width, height: max(mark.height, words.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let beside = subviews[0].sizeThatFits(.unspecified).width + gap
+        subviews[0].place(at: bounds.origin, proposal: .unspecified)
+        subviews[1].place(at: CGPoint(x: bounds.minX + beside, y: bounds.minY), proposal: proposal.narrowed(by: beside))
+    }
+}
+
+/// Scrolls sideways what is wider than its room. What fits needs no scroll view, the costliest part of a card.
+struct Sideways<Content: View>: View {
+    let fits: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if fits {
+            content.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            ScrollView(.horizontal) { content }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        }
+    }
+}
+
+/// Letters all as wide as each other.
+enum Mono {
+    static func font(_ style: UIFont.TextStyle) -> UIFont { .monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: style).pointSize, weight: .regular) }
+
+    static func letter(_ style: UIFont.TextStyle) -> CGFloat { ("0" as NSString).size(withAttributes: [.font: font(style)]).width }
+
+    /// How wide code is, or nil when it holds letters of other widths.
+    static func width(_ code: String, _ style: UIFont.TextStyle) -> CGFloat? {
+        var longest = 0, line = 0
+        for byte in code.utf8 {
+            if byte == 10 { longest = max(longest, line); line = 0; continue }
+            guard byte >= 32, byte < 127 else { return nil }
+            line += 1
+        }
+        return CGFloat(max(longest, line)) * letter(style)
     }
 }
 
