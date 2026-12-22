@@ -30,8 +30,8 @@ public struct WaitingOnMe: Equatable, Sendable {
     public let asks: [OpenAsk]
     /// The questions this person answers in their own words: a message to the bot answers them.
     public let inWords: [ChatMessage]
-    /// Bots waiting on this person whose asks aren't known: a read not made yet, out of date or failed, and the chat on
-    /// screen still loading. Unknown, not closed.
+    /// Bots waiting on this person whose asks aren't known: a read not made yet, out of date or failed, the chat on
+    /// screen still loading, and something addressed to someone while who this person is isn't known. Unknown, not closed.
     public let checking: [ProjectRef]
 
     public var top: OpenAsk? { asks.first }
@@ -47,15 +47,19 @@ public struct WaitingOnMe: Equatable, Sendable {
         var asks: [OpenAsk] = []
         var inWords: [ChatMessage] = []
         var checking: [ProjectRef] = []
+        func take(_ open: [OpenAsk], _ questions: [ChatMessage], from bot: Bot) {
+            asks += open.filter { $0.isFor(me) }
+            inWords += questions.filter { $0.for == nil || $0.for?.personId == me }
+            // It may be this person's.
+            if me == nil, open.contains(where: { $0.for != nil }) || questions.contains(where: { $0.for != nil }) { checking.append(bot.ref) }
+        }
         for bot in bots {
             if bot.ref == watched, let log = chats[bot.ref], !log.loading, log.error == nil, log.waitingRead {
-                asks += log.openAsks.filter { $0.isFor(me) }
-                // Only while the hub says something waits: it knows best what still needs an answer.
-                if bot.activity == .needsYou { inWords += log.questionsInWords }
+                // Questions in words only while the hub says something waits: it knows best what still needs an answer.
+                take(log.openAsks, bot.activity == .needsYou ? log.questionsInWords : [], from: bot)
             } else if bot.activity == .needsYou {
                 if let read = reads[bot.ref], read.state == bot.chat, read.revision == revisions[bot.ref, default: 0], let known = read.asks {
-                    asks += known.filter { $0.isFor(me) }
-                    inWords += read.inWords
+                    take(known, read.inWords, from: bot)
                 } else {
                     checking.append(bot.ref)
                 }
@@ -68,6 +72,6 @@ public struct WaitingOnMe: Equatable, Sendable {
             if when != other { return when < other }
             return a.offset < b.offset
         }
-        return WaitingOnMe(asks: ordered.map(\.element), inWords: inWords.filter { $0.for == nil || $0.for?.personId == me }, checking: checking)
+        return WaitingOnMe(asks: ordered.map(\.element), inWords: inWords, checking: checking)
     }
 }

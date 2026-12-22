@@ -82,7 +82,11 @@ public enum GlassesText {
                     end = rest.index(after: end)
                     if taken > limit / 2, "/-_,=&?:".contains(rest[at]) { after = end }
                 }
-                let cut = after ?? end
+                var cut = after ?? end
+                // Never inside a `\\` or `\t`: half of it and the mark would read as a backslash of the text's own.
+                if !mark.isEmpty, !rest[..<cut].reversed().prefix(while: { $0 == "\\" }).count.isMultiple(of: 2), cut > rest.index(after: rest.startIndex) {
+                    cut = rest.index(before: cut)
+                }
                 lines.append(String(rest[..<cut]) + mark)
                 rest = rest[cut...]
                 left = width(String(rest), style)

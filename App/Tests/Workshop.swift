@@ -39,8 +39,8 @@ import Testing
     static let script = ["python3", "-c", "for shelf in shelves:\n    if shelf.stock  < 4:\n\tshelf.order(quantity=12, supplier=\"north\", note=\"rush\")\n\nprint(done)"]
     static let failure = (1...12).map { "Part \($0) of the message could not be stored on the workshop's disk." }.joined(separator: " ") + " Free some space there, then send it again."
 
-    /// With `asking`, docs' lead waits for an answer in the person's own words.
-    init(glasses: GlassesLink, voice: VoiceLink, quiet: Bool = false, asking: String? = nil, command: [String] = Workshop.command, current: ProjectRef? = nil, options: [String] = ["Only the two warehouses in the north", "All five regions, three at a time", "All five regions at once", "Skip tonight and run it tomorrow"]) throws {
+    /// With `asking`, docs' lead waits for an answer in the person's own words, or in those of the one it is `askedOf`.
+    init(glasses: GlassesLink, voice: VoiceLink, quiet: Bool = false, asking: String? = nil, askedOf: String? = nil, command: [String] = Workshop.command, current: ProjectRef? = nil, options: [String] = ["Only the two warehouses in the north", "All five regions, three at a time", "All five regions at once", "Skip tonight and run it tomorrow"]) throws {
         let question = "Which regions should the restock job cover tonight?"
         let chats: [String: [[String: Any]]] = [
             "inventory": quiet ? [] : [Self.message("i1", in: "inventory", at: 1, question, parts: [["start": 0, "end": question.utf16.count, "block": ["v": 1, "kind": "ask", "question": question, "options": options]]])],
@@ -50,7 +50,7 @@ import Testing
             ])],
             "storefront": [Self.message("f1", in: "storefront", at: 1, Self.reply)],
             "warehouse": [Self.message("w1", in: "warehouse", at: 1, "Counting shelf 40 of 120.")],
-            "docs": [asking.map { Self.message("d1", in: "docs", at: 1, $0, parts: [["start": 0, "end": $0.utf16.count, "reply": "ask"]]) }
+            "docs": [asking.map { Self.message("d1", in: "docs", at: 1, $0, parts: [["start": 0, "end": $0.utf16.count, "reply": "ask"]], for: askedOf) }
                 ?? Self.message("d1", in: "docs", at: 1, "The setup guide is up to date.")],
         ]
         let needing = (quiet ? [] : ["inventory", "support"]) + (asking == nil ? [] : ["docs"])
@@ -96,10 +96,11 @@ import Testing
         workspace.apply(.event(try JSONDecoder().decode(HubEvent.self, from: JSONSerialization.data(withJSONObject: event))))
     }
 
-    nonisolated private static func message(_ id: String, in bot: String, at seq: Int, _ text: String, parts: [[String: Any]]? = nil, item: [String: Any]? = nil) -> [String: Any] {
+    nonisolated private static func message(_ id: String, in bot: String, at seq: Int, _ text: String, parts: [[String: Any]]? = nil, item: [String: Any]? = nil, for person: String? = nil) -> [String: Any] {
         var message: [String: Any] = ["messageId": id, "projectRef": ["machineId": "workshop", "projectId": bot], "seq": seq, "author": "lead", "state": "final", "text": text, "createdAt": "2026-10-28T12:0\(seq % 10):00Z"]
         message["parts"] = parts
         message["item"] = item
+        message["for"] = person.map { ["personId": $0, "name": "Ana"] }
         return message
     }
 

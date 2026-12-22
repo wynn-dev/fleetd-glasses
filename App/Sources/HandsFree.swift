@@ -758,14 +758,14 @@ final class HandsFree {
         refresh()
     }
 
-    /// Reads the asks of bots that wait on the person but whose asks aren't known at their chat state now. One that
-    /// failed at this state waits for the connection to come back.
+    /// Reads the asks of bots that wait on the person but whose asks aren't known at their chat state now, once at each
+    /// state: one that failed waits for the connection to come back.
     private func read(_ refs: [ProjectRef]) {
         guard let workspace else { return }
         for ref in refs where !reading.contains(ref) {
             let state = workspace.bot(ref)?.chat
             let revision = workspace.revisions[ref, default: 0]
-            if let done = reads[ref], done.state == state, done.revision == revision, done.asks == nil { continue }
+            if let done = reads[ref], done.state == state, done.revision == revision { continue }
             reading.insert(ref)
             Task {
                 let messages = await workspace.readWaiting(ref)
@@ -774,6 +774,8 @@ final class HandsFree {
                 // At the state and revision from before the read: a change during it leaves it out of date.
                 reads[ref] = WaitingOnMe.Read(state: state, revision: revision, messages: messages)
                 refresh()
+                // Whose they are is asked again too, if that failed.
+                if workspace.me == nil { await workspace.readMe() }
             }
         }
     }

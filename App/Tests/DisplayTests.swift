@@ -81,6 +81,23 @@ import UIKit
         #expect(shop.hub.calls("chat_send").count == 2)
     }
 
+    /// Whose question it is can't be told until the hub says who the wearer is: words that may answer it wait for a yes.
+    @Test func aQuestionForSomeoneWaitsForAYesWhileTheWearerIsUnknown() async throws {
+        let shop = try Workshop(glasses: glasses, voice: FakeVoice(), quiet: true, asking: "Short summary or a full changelog?", askedOf: "p1", current: Workshop.docs)
+        defer { shop.handsFree.close() }
+        await shop.workspace.open(Workshop.docs)
+        try await eventually("who the wearer is was asked again") { shop.hub.calls("hub_info").count > 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(shop.workspace.me == nil && glasses.shown?.rows.first?.detail == "Checking")
+        // Read once, not over and over: the chat's page, what waits behind it, and the glasses' own read.
+        #expect(shop.hub.calls("chat_history").count <= 3)
+        await shop.handsFree.heard("Full changelog")
+        #expect(shop.handsFree.pending != nil && shop.hub.calls("chat_send").isEmpty)
+        #expect(glasses.shown?.text == ["“Full changelog”", "It may have a question waiting: this would answer it."])
+        await shop.handsFree.heard("yes")
+        #expect(shop.hub.calls("chat_send").count == 1)
+    }
+
     @Test func homeIsCalmWithNothingWaiting() async throws {
         let shop = try await workshop(quiet: true)
         defer { shop.handsFree.close() }
@@ -234,6 +251,15 @@ import UIKit
         #expect(shown("printf 'a  b\n\n\tc\r'") == ["printf 'a \(gap)b", gap, "\\tc\\r'"])
         // A space that isn't one, and marks that turn text around, are spelled out.
         #expect(shown("rm a\u{a0}b \u{202e}c") == ["rm a\\u{a0}b \\u{202e}c"])
+        // Different commands never look the same: a tab and a backslash with a t, a space that ends a line and none.
+        #expect(shown("cut -d '\t' -f2") == ["cut -d '\\t' -f2"])
+        #expect(shown(#"cut -d '\t' -f2"#) == [#"cut -d '\\t' -f2"#])
+        #expect(shown("echo 'a \n  \nb'") == [#"echo 'a\u{20}"#, "\(gap)\\u{20}", "b'"])
+        // Nor is an escape cut in two where a long word goes on.
+        for before in 1...8 {
+            let word = shown(String(repeating: "x", count: before) + String(repeating: "\\", count: 120))
+            #expect(word.count > 1 && word.dropLast().allSatisfy { !$0.reversed().prefix { $0 == "\\" }.count.isMultiple(of: 2) })
+        }
         // A line that goes on in the next says so; one that ends doesn't.
         let long = "echo " + (1...12).map { "shelf-\($0)" }.joined(separator: " ")
         let lines = shown(long + "\ndone")

@@ -239,6 +239,7 @@ private func ids() -> () -> String {
     /// never "nothing" from what couldn't be read.
     @Test func whatWaitsOnMeIsOnlyWhatIsKnownNow() async throws {
         try await openInventory()
+        let me = "p1"
         let page = try #require(workspace.chats[inventory])  // Its waiting read failed: the page alone.
         var whole = page
         whole.waitingRead = true
@@ -246,7 +247,7 @@ private func ids() -> () -> String {
         loading.loading = true
         // Kim's ask (m5) isn't this person's.
         let all = whole.openAsks
-        let asks = all.filter { $0.isFor(workspace.me) }
+        let asks = all.filter { $0.isFor(me) }
         #expect(asks.map(\.id) == ["m2#1", "m6#0"])
         let now = try #require(workspace.bot(inventory)?.chat)
         let before = ProjectChatState(projectRef: inventory, lastSeq: now.lastSeq - 1, needsYou: true)
@@ -277,7 +278,7 @@ private func ids() -> () -> String {
         ]
         for row in rows {
             let reads = row.read.map { [inventory: $0] } ?? [:]
-            let waiting = WaitingOnMe.derive(bots: workspace.bots, chats: row.chats, reads: reads, revisions: [inventory: row.revision], me: workspace.me, watched: row.watched)
+            let waiting = WaitingOnMe.derive(bots: workspace.bots, chats: row.chats, reads: reads, revisions: [inventory: row.revision], me: me, watched: row.watched)
             #expect(waiting.asks.map(\.id) == row.asks, "\(row.name)")
             #expect(waiting.checking == (row.checking ? [inventory] : []), "\(row.name)")
             #expect(waiting.more == max(0, row.asks.count - 1), "\(row.name)")
@@ -311,6 +312,15 @@ private func ids() -> () -> String {
         var log = ChatLog()
         (log.loading, log.waitingRead, log.messages) = (false, true, asked)
         #expect(WaitingOnMe.derive(bots: bots, chats: [inventory: log], reads: [:], me: workspace.me, watched: inventory).inWords.map(\.messageId) == ["q1", "q2"])
+        // Until who this person is is known, one addressed to someone may be theirs, in words or with options.
+        for chats in [[:], [inventory: log]] {
+            let unknown = WaitingOnMe.derive(bots: bots, chats: chats, reads: [inventory: read], me: nil, watched: inventory)
+            #expect(unknown.inWords.map(\.messageId) == ["q1", "q2"] && unknown.checking == [inventory])
+        }
+        let card = OpenAsk(project: inventory, messageId: "q4", part: 0, question: "Ship it?", kind: .question(options: ["Yes"]), for: PersonRef(personId: "p2", name: "Kim"))
+        let cards = [inventory: WaitingOnMe.Read(state: state, asks: [card])]
+        #expect(WaitingOnMe.derive(bots: bots, chats: [:], reads: cards, me: nil, watched: nil).checking == [inventory])
+        #expect(WaitingOnMe.derive(bots: bots, chats: [:], reads: cards, me: "p1", watched: nil).checking.isEmpty)
         var quiet = try #require(workspace.bot(inventory))
         quiet.chat = ProjectChatState(projectRef: inventory, lastSeq: 7, needsYou: false)
         #expect(WaitingOnMe.derive(bots: [quiet], chats: [inventory: log], reads: [:], me: workspace.me, watched: inventory).inWords.isEmpty)

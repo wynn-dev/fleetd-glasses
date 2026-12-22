@@ -162,7 +162,8 @@ enum Screens {
     }
 
     /// Exactly what an approval runs. As a shell would read it, a `\` ends a line that goes on in the next; any other
-    /// ends where the command's own line does. Spaces that indent it stay, and what can't be seen is spelled out.
+    /// ends where the command's own line does. Spaces that indent it stay, and what can't be seen is spelled out: a `\`
+    /// of its own reads `\\`, so no two commands look the same.
     static func command(_ command: String, id: String, bot: String, page: Int) -> GlassesScreen {
         let lines = visible(command).components(separatedBy: "\n").flatMap { line in
             // The display drops all but one of the spaces in a row, those at the front and an empty line.
@@ -176,11 +177,13 @@ enum Screens {
         return screen
     }
 
-    /// A command with its tabs, control characters and look-alike spaces written as escapes.
+    /// A command with its tabs, control characters, look-alike spaces and a space that ends a line written as escapes,
+    /// and its backslashes doubled to tell them from those.
     private static func visible(_ command: String) -> String {
         command.unicodeScalars.map { scalar in
             switch scalar {
             case " ", "\n": return String(scalar)
+            case "\\": return "\\\\"
             case "\t": return "\\t"
             case "\r": return "\\r"
             default:
@@ -189,7 +192,7 @@ enum Screens {
                 default: return String(scalar)
                 }
             }
-        }.joined()
+        }.joined().replacingOccurrences(of: #" (?=\n|\z)"#, with: #"\\u{20}"#, options: .regularExpression)
     }
 
     // MARK: - Talking
