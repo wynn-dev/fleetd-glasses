@@ -363,6 +363,7 @@ private struct DebugGlasses: View {
                             HStack(spacing: 8) {
                                 Button("Pinch") { layer.simulatePinch() }
                                     .buttonStyle(.borderedProminent)
+                                    .foregroundStyle(Theme.onAccent)
                                 ForEach(Array((layer.shown?.options ?? []).enumerated()), id: \.offset) { index, option in
                                     Button(option) { layer.press(index) }
                                     .buttonStyle(.bordered)
