@@ -1,0 +1,151 @@
+import FleetdKit
+import SwiftUI
+
+// Throwaway: opens a made-up chat, scrolls it and times its frames. Never in the app.
+/// Its own log, in Documents: what the harness waits for and reads.
+func labLog(_ line: String) {
+    let file = URL.documentsDirectory.appending(path: "lab.log")
+    let data = Data((line + "\n").utf8)
+    if let h = try? FileHandle(forWritingTo: file) { h.seekToEndOfFile(); h.write(data); try? h.close() } else { try? data.write(to: file) }
+}
+
+struct Lab: ViewModifier {
+    let model: AppModel
+    private var env: [String: String] { ProcessInfo.processInfo.environment }
+
+    func body(content: Content) -> some View {
+        content.task {
+            guard let hub = env["LAB_HUB"], let bot = env["LAB_BOT"] else { return }
+            UserDefaults.standard.set(false, forKey: "glasses.pane.open")
+            await model.pair(.workspace(hub: hub, code: "ABCD-EFGH"))
+            labLog("LAB paired")
+            try? await Task.sleep(for: .seconds(1))
+            let t = CACurrentMediaTime()
+            model.go(to: ProjectRef(machineId: "studio", projectId: bot))
+            try? await Task.sleep(for: .seconds(Double(env["LAB_WAIT"] ?? "2.5")!))
+            _ = t
+            guard let scroll = Self.scroll() else { labLog("LAB no scroll"); labLog("LAB shown"); return }
+            if let y = env["LAB_UP"].flatMap(Double.init) {
+                for _ in 0..<4 { // lazy heights settle
+                    scroll.contentOffset.y = max(-scroll.adjustedContentInset.top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height - y)
+                    Self.told(scroll)
+                    try? await Task.sleep(for: .seconds(0.3))
+                }
+            }
+            labLog("LAB shown")
+            if env["LAB_BENCH"] != nil, let w = model.workspace { await Bench.run(w, ProjectRef(machineId: "studio", projectId: bot)); labLog("LAB finished") }
+            if env["LAB_MEASURE"] != nil { await Meter().run(scroll) }
+        }
+    }
+
+    /// As a finger would have moved it: the thread otherwise puts itself back at its end.
+    static func told(_ scroll: UIScrollView) {
+        #if LAB_THREAD
+        (scroll.delegate as! ThreadController).read()
+        #endif
+    }
+
+    static func scroll() -> UIScrollView? {
+        var best: UIScrollView?
+        func look(_ v: UIView) {
+            if let s = v as? UIScrollView, s.bounds.height > 400, s.contentSize.height > (best?.contentSize.height ?? 0) { best = s }
+            v.subviews.forEach(look)
+        }
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).forEach(look)
+        return best
+    }
+}
+
+@MainActor final class Meter: NSObject {
+    private var link: CADisplayLink?
+    private var scroll: UIScrollView!
+    private var last = 0.0, frames: [Double] = [], busy: [Double] = [], travelled = 0.0
+    private var done: CheckedContinuation<Void, Never>?
+    private var up = true
+    private let speed = 3000.0
+    private var turnStart = 0.0
+
+    func run(_ scroll: UIScrollView) async {
+        self.scroll = scroll
+        var began = 0.0
+        // Time the main thread is busy in each turn of its loop.
+        let start = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, -1_000_000) { _, _ in began = CACurrentMediaTime() }
+        let end = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 3_000_000) { _, _ in
+            if began > 0 { MainActor.assumeIsolated { self.busy.append(CACurrentMediaTime() - began) } }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), start, .commonModes)
+        CFRunLoopAddObserver(CFRunLoopGetMain(), end, .commonModes)
+        for pass in ["first pass up", "second pass down"] {
+            let from = scroll.contentOffset.y
+            labLog("LAB scrolling")
+            frames = []; busy = []; last = 0; travelled = 0; up = pass.contains("up")
+            await withCheckedContinuation { done = $0; link = CADisplayLink(target: self, selector: #selector(tick)); link!.add(to: .main, forMode: .common) }
+            let f = frames.sorted(), b = busy.sorted()
+            func p(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? 0 : a[min(a.count - 1, Int(Double(a.count) * q))] * 1000 }
+            labLog(String(format: "LAB %@: from %.0f to %.0f, %d frames, %.0f points, frame p50 %.1f p95 %.1f p99 %.1f max %.1f ms, over 25 ms %d, over 50 ms %d; main thread per turn p50 %.1f p95 %.1f p99 %.1f max %.1f ms", pass, from, scroll.contentOffset.y, f.count, travelled, p(f, 0.5), p(f, 0.95), p(f, 0.99), p(f, 1), f.count { $0 > 0.025 }, f.count { $0 > 0.05 }, p(b, 0.5), p(b, 0.95), p(b, 0.99), p(b, 1)))
+        }
+        var info = mach_task_basic_info(); var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / 4)
+        _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) } }
+        labLog("LAB memory \(Int(info.resident_size) >> 20) MB, chat \(Int(scroll.contentSize.height)) points tall")
+        labLog("LAB finished")
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let now = link.timestamp
+        defer { last = now }
+        guard last > 0 else { return }
+        frames.append(now - last)
+        let top = -scroll.adjustedContentInset.top, bottom = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+        let step = speed / 60
+        let y = up ? max(top, scroll.contentOffset.y - step) : min(bottom, scroll.contentOffset.y + step)
+        travelled += step
+        scroll.contentOffset.y = y
+        Lab.told(scroll)
+        if (up && y <= top) || (!up && y >= bottom) || travelled > 130_000 { link.invalidate(); done?.resume(); done = nil }
+    }
+}
+
+/// What each kind of bubble costs to make, lay out and draw for the first time in this launch and after.
+@MainActor enum Bench {
+    #if LAB_AFTER
+    static func kind(_ b: Bubble) -> String {
+        switch b {
+        case .words(let w, _): w.contains("```") ? "code" : w.contains("|--") ? "markdown table" : w.contains("## ") ? "prose, long" : "prose"
+        case .ask: "ask"
+        case .image: "image"
+        case .file: "file"
+        case .card(let c, _):
+            switch c {
+            case .chart(let c): "chart \(c.form)\(c.runsDown() ? " rows" : "")"
+            case .table: "table card"
+            default: String("\(c)".prefix { $0 != "(" })
+            }
+        }
+    }
+    #endif
+
+    static func run(_ workspace: Workspace, _ ref: ProjectRef) async {
+        #if LAB_AFTER
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.windows.first }).first else { return }
+        var groups: [String: [(ChatMessage, Bubble)]] = [:]
+        for m in workspace.chats[ref]?.messages ?? [] { for b in m.bubbles { groups[(m.author == "human" ? "mine " : "") + kind(b), default: []].append((m, b)) } }
+        for (name, all) in groups.sorted(by: { $0.key < $1.key }) {
+            var times: [Double] = []
+            for (m, b) in all.prefix(20) {
+                let t = CACurrentMediaTime()
+                let host = UIHostingController(rootView: MessageBubble(message: m, bubble: b, workspace: workspace, open: [:], answers: [:]))
+                let size = host.sizeThatFits(in: CGSize(width: 374, height: 10_000))
+                host.view.frame = CGRect(origin: CGPoint(x: 14, y: 100), size: size)
+                window.addSubview(host.view)
+                host.view.layoutIfNeeded()
+                CATransaction.flush()
+                times.append((CACurrentMediaTime() - t) * 1000)
+                host.view.removeFromSuperview()
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+            let s = times.dropFirst().sorted()
+            labLog(String(format: "LAB bench %@: n %d, first %.1f, median %.1f, max %.1f ms", name as NSString, times.count, times[0], s.isEmpty ? 0 : s[s.count / 2], s.last ?? 0))
+        }
+        #endif
+    }
+}

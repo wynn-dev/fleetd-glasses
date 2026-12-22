@@ -1,0 +1,46 @@
+name: Lab
+on: { push: { branches: ['fleetd/*-2'] } }
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+permissions: { contents: read }
+jobs:
+  lab:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [stream, measure-1, measure-2, tests-1, tests-2]
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -n1)"
+          brew install -q xcodegen oven-sh/bun/bun >/dev/null 2>&1
+          xcodegen --version; bun --version
+          git worktree add -q /tmp/before be9a155
+          case ${{ matrix.what }} in
+            stream) lab/run.sh after "$PWD" stream ;;
+            measure-*)
+              git worktree add -q /tmp/thread 583ea70
+              for r in 1 2 3; do
+                RUN=$r lab/run.sh before /tmp/before measure
+                RUN=$r lab/run.sh thread /tmp/thread measure
+                RUN=$r lab/run.sh after "$PWD" measure
+              done
+              lab/run.sh after "$PWD" bench ;;
+            tests-*)
+              mkdir -p lab/out; xcodegen generate -q
+              U=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d, reverse=True) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")))')
+              for r in 1 2 3 4 5 6; do
+                xcodebuild test -project FleetdGlasses.xcodeproj -scheme FleetdGlasses -destination "id=$U" -derivedDataPath /tmp/dd-t CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= > /tmp/t.log 2>&1 || true
+                echo "== round $r"; grep -E "recorded an issue|Test run with|error:|Restarting|crash" /tmp/t.log | cut -c1-600
+              done | tee lab/out/tests.txt ;;
+          esac
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.what }}
+          path: lab/out
+          retention-days: 3
