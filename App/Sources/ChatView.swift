@@ -6,6 +6,7 @@ struct ChatView: View {
     let workspace: Workspace
     let ref: ProjectRef
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var scheme
     @State private var failure: HubError?
     @State private var answering: Set<String> = []
     @State private var answered = 0
@@ -36,6 +37,8 @@ struct ChatView: View {
             .navigationTitle(bot?.title ?? "")
             .navigationSubtitle(subtitle)
             .navigationBarTitleDisplayMode(.inline)
+            // iOS 26 otherwise turns the title and the clock white over a dark picture, though the thread's veil lies between.
+            .toolbarColorScheme(scheme, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     GlassesChip(glasses: model.glasses)
