@@ -2,6 +2,7 @@ import Foundation
 import MWDATCore
 import MWDATDisplay
 import MWDATInputs
+import UIKit
 
 @MainActor
 public class MetaGlassesDevice: GlassesDevice {
@@ -11,6 +12,7 @@ public class MetaGlassesDevice: GlassesDevice {
     let events: AsyncStream<GlassesGesture>.Continuation
     private var lastState = GlassesState.disconnected
     private var connecting = false
+    private var registration: Registration?
     private var listeners: [any AnyListenerToken] = []
     private var inputTask: Task<Void, Never>?
     private var session: DeviceSession?
@@ -39,8 +41,16 @@ public class MetaGlassesDevice: GlassesDevice {
         guard URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: {
             $0.name == "metaWearablesAction"
         }) == true else { return false }
-        try Self.configuration.get()
-        let handled = try await Wearables.shared.handleUrl(url)
+        let pending = registration
+        let handled: Bool
+        do {
+            try Self.configuration.get()
+            handled = try await Wearables.shared.handleUrl(url)
+        } catch {
+            if let pending { pending.fail(error) }
+            else if !connecting, session == nil { update(.needsSetup(reason: setupReason(error))) }
+            throw error
+        }
         if handled, !connecting, session == nil, Wearables.shared.registrationState == .registered {
             try await connect()
         }
@@ -52,18 +62,31 @@ public class MetaGlassesDevice: GlassesDevice {
         if session?.state == .started { return }
         connecting = true
         defer { connecting = false }
-        reset()
-        update(.connecting)
         do {
+            if let session, session.state == .paused {
+                try await start(session, resuming: true)
+                return
+            }
+            reset()
             try Self.configuration.get()
             try prepareDevice()
             let wearables = Wearables.shared
-            try await register(with: wearables)
+            if wearables.registrationState != .registered {
+                update(.registering)
+                let attempt = Registration()
+                registration = attempt
+                defer { registration = nil }
+                try await attempt.wait(changes: wearables.registrationStateStream(), current: { wearables.registrationState }) {
+                    try await wearables.startRegistration()
+                }
+            }
             let selector = AutoDeviceSelector(wearables: wearables)
+            let devices = selector.activeDeviceStream()
             if selector.activeDevice == nil {
+                update(.searching)
                 let (available, device) = AsyncThrowingStream<Void, Error>.makeStream()
                 let discovery = Task {
-                    for await identifier in selector.activeDeviceStream() where identifier != nil {
+                    for await identifier in devices where identifier != nil {
                         device.yield(())
                         break
                     }
@@ -73,30 +96,45 @@ public class MetaGlassesDevice: GlassesDevice {
             }
             try await start(wearables.createSession(deviceSelector: selector))
         } catch {
-            reset(to: error is CancellationError ? .disconnected : .needsSetup(reason: error.localizedDescription))
+            reset(to: error is CancellationError ? .disconnected : .needsSetup(reason: setupReason(error)))
             throw error
         }
     }
 
-    private func register(with wearables: any WearablesInterface) async throws {
-        guard wearables.registrationState != .registered else { return }
-        if wearables.registrationState != .registering {
-            try await wearables.startRegistration()
-        }
-        let (result, registration) = AsyncThrowingStream<Void, Error>.makeStream()
-        let token = wearables.addRegistrationStateListener { state in
-            if state == .registered { registration.yield(()) }
-            if state == .available || state == .unavailable {
-                registration.finish(throwing: RegistrationError.unauthorized)
+    private func setupReason(_ error: Error) -> String {
+        if error as? GlassesError == .timedOut {
+            switch lastState {
+            case .registering:
+                // DAT opens this scheme itself. Only use canOpenURL to diagnose a failed
+                // handoff, never to prevent the SDK from trying.
+                if !UIApplication.shared.canOpenURL(URL(string: "fb-viewapp://")!) {
+                    return "This iPhone can’t open Meta AI. Install or update Meta AI, open it once, then try again."
+                }
+                switch Wearables.shared.registrationState {
+                case .registering: return "Meta AI hasn’t confirmed registration. Open Meta AI and approve Glasses. If there’s no prompt, tap Try Again to send a new request."
+                case .unavailable: return "Registration is unavailable. Install or update Meta AI and turn on Developer Mode."
+                default: return "Meta AI didn’t finish registration. Turn on Developer Mode in Meta AI, then try again."
+                }
+            case .searching:
+                return "Registered with Meta AI, but no glasses connected. Allow Bluetooth for Glasses in iPhone Settings and check your glasses in Meta AI."
+            default: return "The glasses didn’t start the session. Put them on and check Device Access Toolkit in Meta AI."
             }
         }
-        defer { Task { await token.cancel() } }
-        if wearables.registrationState != .registered {
-            try await first(result, registration, timeout: .seconds(120))
+        let reason = error.localizedDescription
+        if error as? RegistrationError == .metaAINotInstalled {
+            return "\(reason) Install or update Meta AI on this iPhone, then try again."
         }
+        if error is RegistrationError || error is WearablesHandleURLError {
+            return "\(reason) Check Developer Mode in Meta AI, then try again."
+        }
+        if error as? DeviceSessionError == .datAppOnTheGlassesUpdateRequired {
+            return "\(reason) Update Device Access Toolkit on your glasses in Meta AI."
+        }
+        return reason
     }
 
-    private func start(_ current: DeviceSession) async throws {
+    private func start(_ current: DeviceSession, resuming: Bool = false) async throws {
+        update(.connecting)
         session = current
         let (result, ready) = AsyncThrowingStream<Void, Error>.makeStream()
         let refresh: @Sendable () -> Void = { [weak self, weak current] in
@@ -115,11 +153,12 @@ public class MetaGlassesDevice: GlassesDevice {
                 if error != .dwaOutOfStuRange { ready.finish(throwing: error) }
             }
         ]
-        try current.start()
-        try await first(result, ready)
+        if resuming { current.resume() }
+        else { try current.start() }
+        if current.state != .started { try await first(result, ready) }
         guard current.state == .started, let device = current.device else { throw GlassesError.disconnected }
         listeners.append(device.addDeviceStateListener { _ in refresh() })
-        if let inputs = try? current.addInputs(configuration: .init(consumeBack: false)) {
+        if !resuming, let inputs = try? current.addInputs(configuration: .init(consumeBack: false)) {
             inputTask = Task { [events] in
                 for await event in inputs.events {
                     if let gesture = GlassesGesture(event) { events.yield(gesture) }
@@ -143,8 +182,9 @@ public class MetaGlassesDevice: GlassesDevice {
                 update(.connected(name: device.nameOrId(), battery: device.batteryLevel))
             }
         case .stopped: reset()
-        case .paused, .starting: update(.connecting)
-        case .idle, .stopping: break
+        case .paused:
+            if !connecting { update(.paused) }
+        case .idle, .starting, .stopping: break
         }
     }
 

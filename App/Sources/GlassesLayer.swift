@@ -184,7 +184,10 @@ final class GlassesLayer: GlassesLink {
         let was = status
         switch state {
         case .disconnected: status = .disconnected
+        case .registering: status = .registering
+        case .searching: status = .searching
         case .connecting: status = .connecting
+        case .paused: status = .paused
         case .connected(let name, let battery): status = .connected(name: name, battery: battery)
         case .needsSetup(let reason): status = .needsSetup(reason: reason)
         }
