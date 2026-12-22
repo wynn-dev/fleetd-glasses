@@ -63,6 +63,8 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        # Diagnose a failed handoff to Meta AI.
+        LSApplicationQueriesSchemes: [fb-viewapp]
         # Meta AI returns here. The fleetd phone app owns fleetd://.
         CFBundleURLTypes:
           - CFBundleURLName: sh.fleetd.glasses

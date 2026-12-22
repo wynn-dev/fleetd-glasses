@@ -10,7 +10,10 @@ public protocol GlassesDevice: Sendable {
 
 public enum GlassesState: Sendable, Equatable {
     case disconnected
+    case registering
+    case searching
     case connecting
+    case paused
     case connected(name: String, battery: Int?)
     case needsSetup(reason: String)
 }
@@ -36,13 +39,14 @@ public struct GlassesCard: Sendable, Equatable {
 }
 
 public enum GlassesError: LocalizedError, Equatable {
-    case disconnected, busy, timedOut, cameraDenied, invalidImage, displayUnsupported
+    case disconnected, busy, timedOut, cameraDenied, invalidImage, displayUnsupported, registrationEnded
 
     public var errorDescription: String? {
         switch self {
         case .disconnected: "Put on your glasses and reconnect."
         case .busy: "Another glasses operation is in progress."
         case .timedOut: "The glasses didn’t respond. Check the connection in Meta AI."
+        case .registrationEnded: "Meta AI ended registration without approving Glasses. Turn on Developer Mode and try again."
         case .cameraDenied: "Allow camera access in Meta AI."
         case .invalidImage: "The image couldn’t be read."
         case .displayUnsupported: "These glasses don’t have a display."

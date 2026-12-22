@@ -46,7 +46,10 @@ struct GlassesChip: View {
         switch glasses.status {
         case .unavailable: "Phone only"
         case .disconnected: GlassesLayer.wasSetUp || glasses.isSimulated ? "Connect" : "Set up glasses"
+        case .registering: "Waiting for Meta AI"
+        case .searching: "Finding glasses…"
         case .connecting: "Connecting…"
+        case .paused: "Paused"
         case .connected(let name, _): glasses.isSimulated ? "Simulated" : name
         case .needsSetup: "Needs setup"
         }
@@ -55,7 +58,7 @@ struct GlassesChip: View {
     private var dot: Color {
         switch glasses.status {
         case .connected: Theme.success
-        case .connecting: Theme.secondary
+        case .registering, .searching, .connecting, .paused: Theme.secondary
         case .needsSetup: Theme.warning
         case .unavailable, .disconnected: .clear
         }
@@ -193,7 +196,7 @@ struct GlassesSheet: View {
                     if glasses.isSimulated {
                         // Trying it with Meta's mock glasses: what connecting real ones takes.
                         SetupGuide(title: "Your own glasses")
-                    } else if !glasses.status.isConnected {
+                    } else if !glasses.status.isConnected, glasses.status != .paused {
                         SetupGuide(title: "First time")
                     }
                     #if DEBUG || targetEnvironment(simulator)
@@ -235,7 +238,9 @@ struct GlassesSheet: View {
             if let action {
                 Button(action) { Task { await glasses.connect() } }
                     .buttonStyle(Filled())
-                    .disabled(glasses.status == .connecting)
+            } else if !glasses.status.isConnected, glasses.status != .unavailable {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
             }
         }
     }
@@ -244,7 +249,10 @@ struct GlassesSheet: View {
         switch glasses.status {
         case .unavailable: "Phone only"
         case .disconnected: "Not connected"
-        case .connecting: "Connecting…"
+        case .registering: "Waiting for Meta AI"
+        case .searching: "Finding your glasses"
+        case .connecting: "Starting session"
+        case .paused: "Session paused"
         case .connected(let name, _): glasses.isSimulated ? "Simulated glasses" : name
         case .needsSetup: "Needs setup"
         }
@@ -254,7 +262,10 @@ struct GlassesSheet: View {
         switch glasses.status {
         case .unavailable: return "Replies are spoken on the phone."
         case .disconnected: return glasses.isSimulated ? "Meta's mock Ray-Ban Display, for trying without glasses." : "Put your glasses on, then connect."
-        case .connecting: return "Approve fleetd in Meta AI if it asks."
+        case .registering: return "Approve Glasses in Meta AI, then return here. This build needs Developer Mode."
+        case .searching: return "Meta AI approved Glasses. Put your glasses on and check that Bluetooth is on."
+        case .connecting: return "Your glasses are in range. Keep them on while the session starts."
+        case .paused: return "Put your glasses on and resume when you’re ready."
         case .connected(_, let battery):
             let charge = battery.map { "\($0)% charged · " } ?? ""
             return "\(charge)Pinch to talk, pinch again to confirm."
@@ -266,8 +277,8 @@ struct GlassesSheet: View {
         switch glasses.status {
         case .disconnected: "Connect"
         case .needsSetup: "Try Again"
-        case .connecting: "Connecting…"
-        case .connected, .unavailable: nil
+        case .paused: "Resume"
+        case .registering, .searching, .connecting, .connected, .unavailable: nil
         }
     }
 
@@ -294,11 +305,11 @@ private struct SetupGuide: View {
             VStack(alignment: .leading, spacing: 18) {
                 step(1, "Turn on developer mode", "In Meta AI, open Settings › App Info and tap App version five times. Turn on Developer Mode.")
                 step(2, "Add the toolkit to your glasses", "With your glasses on, Meta AI offers to install Device Access Toolkit. Accept, and accept the Wi‑Fi prompt.")
-                step(3, "Connect and approve", "Tap Connect on this sheet. Meta AI opens: approve Glasses, then allow the camera.")
+                step(3, "Connect and approve", "Tap Connect, then approve Glasses in Meta AI. Camera access is requested when you take a photo.")
             }
             .padding(18)
             .background(Theme.cell, in: .rect(cornerRadius: 22, style: .continuous))
-            Text("Meta asks for a verified developer account for developer mode. Only one app at a time can use it.")
+            Text("Developer Mode requires a verified developer account and a designated test account in Meta AI. Only one app can register at a time.")
                 .font(.footnote)
                 .foregroundStyle(Theme.tertiary)
                 .padding(.top, 10)

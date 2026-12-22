@@ -11,7 +11,10 @@ public enum GlassesStatus: Equatable, Sendable {
     case unavailable
     /// Paired with none, or none in reach.
     case disconnected
+    case registering
+    case searching
     case connecting
+    case paused
     case connected(name: String, battery: Int?)
     /// Connecting stopped on something the person fixes: Meta AI's developer mode, registration, a permission.
     case needsSetup(reason: String)

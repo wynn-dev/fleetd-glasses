@@ -1,10 +1,104 @@
-import GlassesKit
+@testable import GlassesKit
+import MWDATCore
 import MWDATMockDevice
 import UIKit
 import XCTest
 
 @MainActor
 final class GlassesTests: XCTestCase {
+    func testMetaAIApprovalDuringLaunchIsNotMissed() async throws {
+        let changes = AsyncStream<RegistrationState>.makeStream()
+        changes.continuation.yield(.available)
+        try await Registration().wait(changes: changes.stream, current: { .available }, timeout: .seconds(1)) {
+            changes.continuation.yield(.registering)
+            changes.continuation.yield(.registered)
+            try await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    func testStalledMetaAILaunchTimesOut() async {
+        let changes = AsyncStream<RegistrationState>.makeStream()
+        do {
+            try await Registration().wait(changes: changes.stream, current: { .available }, timeout: .milliseconds(50)) {
+                try await Task.sleep(for: .seconds(5))
+                XCTFail("The timer must cover startRegistration itself")
+            }
+            XCTFail("No approval")
+        } catch {
+            XCTAssertEqual(error as? GlassesError, .timedOut)
+        }
+    }
+
+    func testLaunchFailureKeepsTheSDKError() async {
+        let changes = AsyncStream<RegistrationState>.makeStream()
+        do {
+            try await Registration().wait(changes: changes.stream, current: { .available }, timeout: .seconds(1)) {
+                throw RegistrationError.networkUnavailable
+            }
+            XCTFail("Launch failed")
+        } catch {
+            XCTAssertEqual(error as? RegistrationError, .networkUnavailable)
+        }
+    }
+
+    func testCallbackFailureEndsRegistrationWithTheSDKError() async {
+        let changes = AsyncStream<RegistrationState>.makeStream()
+        let attempt = Registration()
+        do {
+            try await attempt.wait(changes: changes.stream, current: { .available }, timeout: .seconds(1)) {
+                attempt.fail(WearablesHandleURLError.registrationError)
+            }
+            XCTFail("The callback failed")
+        } catch {
+            XCTAssertEqual(error as? WearablesHandleURLError, .registrationError)
+        }
+    }
+
+    func testRetryAfterFailedHandoffOpensMetaAIAgain() async throws {
+        let changes = AsyncStream<RegistrationState>.makeStream()
+        changes.continuation.yield(.registering)
+        try await Registration().wait(changes: changes.stream, current: { .registering }, timeout: .seconds(1)) {
+            changes.continuation.yield(.registered)
+        }
+    }
+
+    func testCancelledApprovalEndsTheWait() async {
+        let changes = AsyncStream<RegistrationState>.makeStream()
+        do {
+            try await Registration().wait(changes: changes.stream, current: { .available }, timeout: .seconds(1)) {
+                changes.continuation.yield(.registering)
+                changes.continuation.yield(.available)
+            }
+            XCTFail("Approval was cancelled")
+        } catch {
+            XCTAssertEqual(error as? GlassesError, .registrationEnded)
+        }
+    }
+
+    func testPausedSessionCanResume() async throws {
+        let glasses = MockGlassesDevice()
+        addTeardownBlock { await glasses.disconnect() }
+        try await glasses.connect()
+        let session = try glasses.activeSession()
+        let paused = expectation(description: "Pause is actionable")
+        let observer = Task {
+            var wasConnected = false
+            for await state in glasses.state {
+                if case .connected = state { wasConnected = true }
+                else if wasConnected {
+                    XCTAssertEqual(state, .paused)
+                    paused.fulfill()
+                    break
+                }
+            }
+        }
+        defer { observer.cancel() }
+        session.pause()
+        await fulfillment(of: [paused], timeout: 3)
+        try await glasses.connect()
+        XCTAssertTrue(try glasses.activeSession() === session)
+    }
+
     func testDisplayGlasses() async throws {
         let glasses = MockGlassesDevice()
         addTeardownBlock { await glasses.disconnect() }
@@ -14,7 +108,8 @@ final class GlassesTests: XCTestCase {
         let initial = await states.next()
         XCTAssertEqual(initial, .disconnected)
         try await glasses.connect()
-        let connecting = await states.next()
+        var connecting = await states.next()
+        if connecting == .searching { connecting = await states.next() }
         XCTAssertEqual(connecting, .connecting)
         let connected = await states.next()
         guard case .connected(let name, _) = connected else {

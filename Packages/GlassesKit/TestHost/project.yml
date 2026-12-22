@@ -21,6 +21,7 @@ targets:
       path: Generated.plist
       properties:
         CFBundleDisplayName: Glasses Demo
+        LSApplicationQueriesSchemes: [fb-viewapp]
         CFBundleURLTypes:
           - CFBundleURLSchemes: [glassesdemo]
         MWDAT:
