@@ -306,6 +306,8 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Full", .answer(.option(1))),
         Case("Option three", .answer(.option(2))),
         Case("Run one at a time", .send("Run one at a time", to: nil)),
+        Case("The lean one", .answer(.option(0))),
+        Case("The lean one please", .answer(.option(0))),
     ])
     func aNumberSaidOrWrittenMatchesTheOptionEitherWay(_ row: Case) {
         // A recognizer writes "three" or "3" as it likes; the option may say either.
@@ -320,6 +322,7 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Run 1 at a time", .answer(.option(0))),
         Case("Run three at a time", .answer(.option(1))),
         Case("Run 3 at a time", .answer(.option(1))),
+        Case("The three at a time one", .answer(.option(1))),
     ])
     func oneIsAQuantityBesideOptionsWithNumbers(_ row: Case) {
         // "One" is no lead-in here: it tells one at a time from three at a time.

@@ -183,11 +183,15 @@ public enum CommandParser {
         guard said.count <= 12 else { return nil }
         // "With" is a lead-in ("go with the review"), except beside an option that says "without": then "ship with
         // tests" must not read as "ship without tests".
-        var leadIns = options.contains { Words.texts($0).contains("without") } ? optionLeadIns.subtracting(["with"]) : optionLeadIns
-        // "One" is a lead-in ("the lean one"), except beside an option with a number in it: then it is a quantity,
-        // and "run one at a time" must not read as "Full, run 3 at a time".
-        if options.contains(where: { Words.texts($0).contains { Int(numeral($0)) != nil } }) { leadIns.remove("one") }
-        let spoken = said.filter { !leadIns.contains($0) }
+        let leadIns = options.contains { Words.texts($0).contains("without") } ? optionLeadIns.subtracting(["with"]) : optionLeadIns
+        // "One" closing what's said is a lead-in ("the lean one", "the full one please"). Beside an option with a
+        // number in it, a "one" with more to say after it is a quantity: "run one at a time" must not read as
+        // "Full, run 3 at a time".
+        let numbered = options.contains { Words.texts($0).contains { Int(numeral($0)) != nil } }
+        let spoken = said.indices.filter { index in
+            guard said[index] == "one", numbered else { return !leadIns.contains(said[index]) }
+            return !said[(index + 1)...].allSatisfy { leadIns.contains($0) || $0 == "please" }
+        }.map { said[$0] }
         guard !spoken.isEmpty else { return nil }
         // A "not" turns words around, and which ones is beyond matching words: "don't ship" is neither "Yes, ship
         // without tests" nor "Ship, don't wait". So with a "not" from the person nothing is picked here, and an
