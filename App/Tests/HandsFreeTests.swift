@@ -39,6 +39,7 @@ import Testing
         Row(name: "words that match no option clearly wait for a yes too", replyShown: false, said: "Run one", confirming: "“Run one”\nThis answers its question.", sent: nil, afterYes: "Run one"),
         Row(name: "with only an approval waiting a message goes at once", replyShown: false, said: "Deny the deploy", confirming: nil, sent: "Deny the deploy", waits: .approvalOnly),
         Row(name: "while what waits is unknown a message waits for a yes", replyShown: false, said: "Run one", confirming: "“Run one”\nIt may have a question waiting: this would answer it.", sent: nil, afterYes: "Run one", waits: .unread),
+        Row(name: "a message come since the prompt while what waits is unknown asks again too", replyShown: false, said: "Run one", confirming: "“Run one”\nIt may have a question waiting: this would answer it.", sent: nil, afterYes: "Run one", waits: .unread, askedAgain: "“Run one”\nIt may have a question waiting: this would answer it."),
         Row(name: "a question come since the prompt is asked about before anything goes", replyShown: false, said: "Run one", confirming: "“Run one”\nThis answers its question.", sent: nil, afterYes: "Run one", askedAgain: "“Run one”\nThis answers its 2 questions."),
     ])
     func aSpokenAnswerIsForTheAskWaitingNow(row: Row) async throws {

@@ -44,6 +44,9 @@ final class HandsFree {
     struct Answered: Equatable {
         let questions: Set<String>
         let unknown: Bool
+        /// While unknown, the bot's messages as they were: a message since (a new question, maybe) changes what's
+        /// answered even before the read catches up.
+        let revision: Int?
 
         var isEmpty: Bool { questions.isEmpty && !unknown }
     }
@@ -315,7 +318,8 @@ final class HandsFree {
             guard ask.project == ref, case .question = ask.kind else { return false }
             return true
         }
-        return Answered(questions: Set(questions.map(\.id)), unknown: now.checking.contains(ref))
+        let unknown = now.checking.contains(ref)
+        return Answered(questions: Set(questions.map(\.id)), unknown: unknown, revision: unknown ? workspace?.revisions[ref, default: 0] : nil)
     }
 
     private func messageConfirmation(_ text: String, to ref: ProjectRef, bot: String, answering: Answered) -> Confirmation {
