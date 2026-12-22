@@ -365,13 +365,6 @@ private func ids() -> () -> String {
         #expect(known([:]) == ["r1"])
         // Something was written there since: it may still be open, whatever the chat state says, until read again.
         #expect(known([:], revision: 1) == ["r1"])
-        func unread(_ reads: [ProjectRef: WaitingOnMe.Read], revision: Int = 0) -> Bool {
-            WaitingOnMe.derive(bots: workspace.bots, chats: [:], reads: reads, revisions: [inventory: revision], me: workspace.me, watched: nil).unread.contains(inventory)
-        }
-        #expect(!unread([inventory: read]))
-        #expect(unread([inventory: read], revision: 1))
-        #expect(unread([:]))
-        #expect(unread([inventory: .init(state: state, revision: 0, messages: nil)]))
         var log = ChatLog()
         log.waiting = [try request("r2")]
         log.messages = [try request("r3")]

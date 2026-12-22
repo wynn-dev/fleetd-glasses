@@ -5,8 +5,8 @@ import Testing
 @testable import FleetdGlasses
 
 /// A sign-in, a code or an import only the fleetd app may take: shown with where to finish it, on the glasses too, and
-/// nothing said to them answers it. A code by itself isn't sent; other words wait for a yes. With no request known, a
-/// code still waits for a yes, and other words go at once.
+/// nothing said to them answers it: it goes as a message, only after a yes that is told so. With no request known, a
+/// short message with numbers in it, a code maybe, still waits for a yes, and other words go at once.
 @MainActor @Suite struct HandoffTests {
     private let inventory = ProjectRef(machineId: "devbox", projectId: "inventory")
 
@@ -35,9 +35,9 @@ import Testing
             }
         }
 
-        /// Until what was said is refused, held or sent.
+        /// Until what was said is held or sent.
         @MainActor func settled() async throws {
-            for _ in 0..<200 where handsFree.pending == nil && !voice.spoken.contains(where: { $0.hasPrefix("Not sent.") }) && sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            for _ in 0..<200 where handsFree.pending == nil && sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         }
 
         @MainActor func close() { handsFree.close() }
@@ -81,63 +81,73 @@ import Testing
         #expect(talk.glasses.shown?.text.first == first)
     }
 
-    nonisolated private static let codes = ["123456", "Tell inventory 123456", "four eight two nine one three", "Tell inventory A7K9Q2", "Tell inventory A7 K9 Q2", "Tell inventory abc 123", "Tell inventory ABC 123", "123456 to inventory.", "The code is 123456"]
+    nonisolated private static let told = "This doesn't answer “Code for Bean Supply”. Finish it in the fleetd app."
 
-    /// It may be the secret itself: it goes nowhere, isn't shown, and they hear where it belongs. However far back the
-    /// request is.
-    @Test(arguments: codes, [false, true]) func aCodeGoesNowhere(said: String, behind: Bool) async throws {
-        for (fields, _) in Self.asks {
-            let talk = try await start(fields, said: said, behind: behind)
+    /// Said to Inventory, and what is held: codes in every spelling, and short messages with numbers in them.
+    nonisolated private static let numbers = [
+        "ABCD one two", "ABCD 12", "A B C D one two", "ABC one two", "ABC one two three", "D0CS", "DOC5", "ABCDE 12345", "ABCD-one-two",
+        "123456", "482-913.", "abc 123", "The code is 123456", "The code is four eight two nine one three", "The code is 4 8 2 9 1 3", "Run 3",
+    ]
+
+    /// Numbers wait for a yes, whether or not a request is known, then go once as they were shown and said. A no drops them.
+    @Test(arguments: numbers, [true, false]) func numbersWaitForAYes(said: String, open: Bool) async throws {
+        // A command leaves its words with a capital.
+        let words = said.prefix(1).uppercased() + said.dropFirst()
+        for yes in [true, false] {
+            let talk = try await start(open ? Self.asks[0].0 : #""text":"All counted.""#, said: "Tell inventory " + said)
             defer { talk.close() }
             talk.handsFree.talk()
             try await talk.settled()
-            #expect(talk.handsFree.pending == nil)
             #expect(talk.sent.isEmpty)
-            #expect(talk.voice.spoken.last?.hasPrefix("Not sent. Finish this in the fleetd app first: ") == true)
+            let detail = "“\(words)”" + (open ? "\n" + Self.told : "")
+            #expect(talk.handsFree.pending?.detail == detail)
+            #expect(talk.voice.spoken.last?.contains(detail) == true)
+            await talk.handsFree.heard(yes ? "Yes" : "No")
+            #expect(talk.handsFree.pending == nil)
+            #expect(talk.sent == (yes ? [.string(words)] : []))
+            await talk.handsFree.confirm()
+            #expect(talk.sent.count == (yes ? 1 : 0))
         }
     }
 
-    /// The request is withdrawn while the code is being said: the code still goes nowhere.
-    @Test(arguments: codes, [false, true]) func aCodeSaidAsItsRequestClosesGoesNowhere(said: String, behind: Bool) async throws {
-        for (fields, _) in Self.asks {
-            let talk = try await start(fields, said: said, behind: behind, waits: true)
-            defer { talk.close() }
-            talk.handsFree.talk()
-            for _ in 0..<200 where !talk.voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
-            try withdraw(fields, in: talk.workspace)
-            talk.handsFree.talk()
-            try await talk.settled()
-            #expect(talk.handsFree.pending == nil)
-            #expect(talk.sent.isEmpty)
-            #expect(talk.voice.spoken.last?.hasPrefix("Not sent. This just closed: ") == true)
-        }
+    /// Nothing waits: other words go at once.
+    @Test(arguments: ["Check the shipment", "One more try"]) func otherWordsGoAtOnce(said: String) async throws {
+        let talk = try await start(#""text":"All counted.""#, said: "Tell inventory " + said)
+        defer { talk.close() }
+        talk.handsFree.talk()
+        try await talk.settled()
+        #expect(talk.handsFree.pending == nil)
+        #expect(talk.sent == [.string(said)])
     }
 
-    /// Anything else said meanwhile waits for a yes, then goes once, as a plain message that answers nothing. The same
-    /// when the request closes before they finish, or before they say yes.
-    @Test(arguments: [nil, "talking", "asked"], [true, false]) func wordsWaitForAYes(closes: String?, yes: Bool) async throws {
-        for (fields, _) in Self.asks {
-            let talk = try await start(fields, said: "Tell inventory check the shipment", behind: true, waits: true)
+    /// Anything said meanwhile waits for a yes, then goes once, as a plain message that answers nothing. However far back
+    /// the request is, and the same when it closes before they finish, or before they say yes.
+    @Test(arguments: [nil, "talking", "asked"], ["Check the shipment", "123456"]) func wordsWaitForAYes(closes: String?, said: String) async throws {
+        for ((fields, first), yes) in Self.asks.flatMap({ [($0, true), ($0, false)] }) {
+            let talk = try await start(fields, said: "Tell inventory " + said, behind: true, waits: true)
             defer { talk.close() }
             talk.handsFree.talk()
             for _ in 0..<200 where !talk.voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
             if closes == "talking" { try withdraw(fields, in: talk.workspace) }
             talk.handsFree.talk()
             try await talk.settled()
-            #expect(talk.handsFree.pending?.detail == "“Check the shipment”\nThis doesn't answer its request.")
+            let title = first.replacingOccurrences(of: ". Finish it in the fleetd app.", with: "")
+            #expect(talk.handsFree.pending?.detail == "“\(said)”\nThis doesn't answer “\(title)”" + (closes == "talking" ? ", which just closed." : ". Finish it in the fleetd app."))
             #expect(talk.sent.isEmpty)
 
             if closes == "asked" { try withdraw(fields, in: talk.workspace) }
             if yes { await talk.handsFree.confirm() } else { talk.handsFree.cancelPending() }
             #expect(talk.handsFree.pending == nil)
-            #expect(talk.sent == (yes ? [.string("Check the shipment")] : []))
+            #expect(talk.sent == (yes ? [.string(said)] : []))
             if yes, case .object(let input) = try #require(talk.hub.calls("chat_send").first) { #expect(input["replyTo"] == nil) }
             await talk.handsFree.confirm()
             #expect(talk.sent.count == (yes ? 1 : 0))
         }
     }
 
-    /// What waits at Docs, as the hub has it now.
+    private let docs = ProjectRef(machineId: "devbox", projectId: "docs")
+
+    /// What waits at Docs, as the hub has it now: `nil` can't be read.
     private final class Waits: @unchecked Sendable {
         private let lock = NSLock()
         private var held: [Any]?
@@ -148,97 +158,110 @@ import Testing
         }
     }
 
-    /// The import waits in a chat never opened: found though the workspace never marked that bot as waiting, or no
-    /// longer does as someone wrote there meanwhile. What can't be read may be open. One "dismissed" elsewhere before
-    /// this phone knew of it holds back only a code, until a yes.
-    @Test(arguments: ["unmarked", "written", "closed", "unreachable", "dismissed"], ["Tell docs 123456", "Tell docs A7 K9 Q2", "Tell docs check the shipment"])
-    func aRequestInAChatNotOpenedCounts(how: String, said: String) async throws {
-        let docs = message(Self.asks[1].0).replacingOccurrences(of: #""projectId":"inventory""#, with: #""projectId":"docs""#)
-        let waits = Waits(how == "unreachable" ? nil : [try JSONSerialization.jsonObject(with: Data(docs.utf8))])
-        let state: [String: Any] = ["projectRef": ["machineId": "devbox", "projectId": "docs"], "lastSeq": 4, "leadWorking": false, "needsYou": false]
-        nonisolated(unsafe) let page = state
-        @Sendable func isDocs(_ input: JSONValue) -> Bool {
-            guard case .object(let input) = input, case .object(let ref)? = input["projectRef"] else { return false }
-            return ref["projectId"] == .string("docs")
-        }
+    nonisolated private static func isDocs(_ input: JSONValue) -> Bool {
+        guard case .object(let input) = input, case .object(let ref)? = input["projectRef"] else { return false }
+        return ref["projectId"] == .string("docs")
+    }
+
+    /// The code waits at Docs, whose chat was never opened.
+    private func startAtDocs(said: String, photo: Data? = nil, waits: Waits) throws -> Talk {
         let hub = FakeHub { tool, input in
-            tool == "chat_history" && isDocs(input) ? waits.messages.map { ["messages": $0, "moreBefore": false, "state": page] as [String: Any] } : nil
+            if tool == "attachment_put" { return ["attachmentId": "example", "bytes": 3] as [String: Any] }
+            guard tool == "chat_history", Self.isDocs(input) else { return nil }
+            let state: [String: Any] = ["projectRef": ["machineId": "devbox", "projectId": "docs"], "lastSeq": 4, "leadWorking": false, "needsYou": false]
+            return waits.messages.map { ["messages": $0, "moreBefore": false, "state": state] as [String: Any] }
         }
         let workspace = Workspace(paired: PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme"), hub: hub)
         workspace.apply(.snapshot(try JSONDecoder().decode(FleetSnapshot.self, from: fixture("snapshot"))))
+        workspace.apply(.phase(.live))
+        let glasses = FakeGlasses(photo: photo)
+        let voice = FakeVoice(said: said, waits: photo == nil)
+        let model = AppModel(store: MemoryCredentialStore(), glasses: glasses, voice: voice)
+        return Talk(hub: hub, workspace: workspace, glasses: glasses, voice: voice, model: model, handsFree: HandsFree(model: model, workspace: workspace))
+    }
+
+    private var atDocs: [Any] {
+        get throws { [try JSONSerialization.jsonObject(with: Data(message(Self.asks[0].0).replacingOccurrences(of: #""projectId":"inventory""#, with: #""projectId":"docs""#).utf8))] }
+    }
+
+    /// A request read in a chat never opened counts, though someone wrote there since, it can't be read again, or the
+    /// phone was offline. It no longer does once it is known to be closed, or was never known.
+    @Test(arguments: ["written", "unreadable", "offline", "closed", "unknown"], ["123456", "Check the shipment"])
+    func aRequestInAChatNotOpenedCounts(how: String, said: String) async throws {
+        let waits = Waits(try atDocs)
+        let talk = try startAtDocs(said: "Tell docs " + said, waits: waits)
+        defer { talk.close() }
         func event(_ type: String, _ data: String) throws {
-            workspace.apply(.event(try JSONDecoder().decode(HubEvent.self, from: Data(#"{"seq":42,"type":"\#(type)","at":"2026-10-28T12:01:00Z","data":\#(data)}"#.utf8))))
+            talk.workspace.apply(.event(try JSONDecoder().decode(HubEvent.self, from: Data(#"{"seq":42,"type":"\#(type)","at":"2026-10-28T12:01:00Z","data":\#(data)}"#.utf8))))
         }
         func marked(_ needsYou: Bool, seq: Int) throws {
             try event("chat.waiting", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"lastSeq":\#(seq),"leadWorking":false,"needsYou":\#(needsYou)}"#)
         }
-        let known = how == "written" || how == "closed"
-        if known { try marked(true, seq: 3) }
-
-        let voice = FakeVoice(said: said, waits: true)
-        let model = AppModel(store: MemoryCredentialStore(), glasses: FakeGlasses(), voice: voice)
-        let talk = Talk(hub: hub, workspace: workspace, glasses: FakeGlasses(), voice: voice, model: model, handsFree: HandsFree(model: model, workspace: workspace))
-        defer { talk.close() }
-        if known {
-            for _ in 0..<200 where !hub.calls("chat_history").contains(where: isDocs) { try await Task.sleep(for: .milliseconds(10)) }
+        /// Until Docs has been read `times` times, and what was read is kept.
+        func read(_ times: Int) async throws {
+            for _ in 0..<200 where talk.hub.calls("chat_history").count(where: Self.isDocs) < times { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(talk.hub.calls("chat_history").count(where: Self.isDocs) >= times)
             try await Task.sleep(for: .milliseconds(50))
-            try event("chat.message", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"messageId":"m4","seq":4,"author":"human","state":"final"}"#)
+        }
+        if how != "unknown" {
+            try marked(true, seq: 3)
+            try await read(1)
+            if how == "unreadable" { waits.messages = nil }
+            if how == "closed" { waits.messages = [] }
+            if how == "offline" {
+                talk.workspace.apply(.phase(.connecting))
+                try await Task.sleep(for: .milliseconds(50))
+                waits.messages = nil
+                talk.workspace.apply(.phase(.live))
+            } else {
+                try event("chat.message", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"messageId":"m4","seq":4,"author":"human","state":"final"}"#)
+            }
             try marked(false, seq: 4)
+            try await read(2)
         }
         talk.handsFree.talk()
-        for _ in 0..<200 where !voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
-        if how == "closed" {
-            waits.messages = []
-            try event("chat.message", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"messageId":"m1","seq":1,"author":"lead","state":"final"}"#)
-        }
-        if how == "dismissed" {
-            waits.messages = []
-            let dismissed = docs.replacingOccurrences(of: #""state":"open""#, with: #""state":"dismissed""#)
-            try event("chat.message", #"{"projectRef":{"machineId":"devbox","projectId":"docs"},"messageId":"m1","seq":1,"author":"lead","state":"final","message":\#(dismissed)}"#)
-        }
+        for _ in 0..<200 where !talk.voice.isListening { try await Task.sleep(for: .milliseconds(10)) }
         talk.handsFree.talk()
         try await talk.settled()
-        let isWords = said.contains("shipment")
-        let words = isWords ? "Check the shipment" : String(said.dropFirst("Tell docs ".count))
-        if how == "dismissed", isWords {
-            #expect(talk.sent == [.string(words)])
+        let known = !["closed", "unknown"].contains(how)
+        guard known || said == "123456" else {
+            #expect(talk.sent == [.string(said)])
             return
         }
         #expect(talk.sent.isEmpty)
-        guard isWords || how == "unreachable" || how == "dismissed" else {
-            #expect(talk.handsFree.pending == nil)
-            let why = how == "closed" ? "Not sent. This just closed: " : "Not sent. Finish this in the fleetd app first: "
-            #expect(voice.spoken.last?.hasPrefix(why) == true, "\(voice.spoken)")
-            return
-        }
-        let beside = ["unreachable": "\nIt may have a question waiting: this would answer it.", "dismissed": ""][how] ?? "\nThis doesn't answer its request."
-        #expect(talk.handsFree.pending?.detail == "“\(words)”" + beside)
+        #expect(talk.handsFree.pending?.detail == "“\(said)”" + (known ? "\n" + Self.told : ""))
         await talk.handsFree.confirm()
-        #expect(talk.sent == [.string(words)])
+        #expect(talk.sent == [.string(said)])
     }
 
-    /// Nothing waits, as far as this phone knows: a code is still held, then sent once on a yes and dropped on a no.
-    /// However it is written, and wherever the bot's name is. Other words go at once.
-    @Test(arguments: ["Tell inventory 123456", "123456", "482-913.", "four eight two nine one three", "Tell inventory abc 123", "Inventory, A7 K9 Q2.", "123456 to inventory", "Tell inventory the code is 123456"], [true, false])
-    func aCodeAlwaysWaitsForAYes(said: String, yes: Bool) async throws {
-        let talk = try await start(#""text":"All counted.""#, said: said)
+    /// A request found while the photo waits: the first yes sends nothing and asks again, saying so; the second sends.
+    @Test func aPhotosCaptionIsAskedAboutAgain() async throws {
+        let talk = try startAtDocs(said: "Tell Docs take a photo caption 123456", photo: Data([1, 2, 3]), waits: Waits(try atDocs))
         defer { talk.close() }
         talk.handsFree.talk()
         try await talk.settled()
-        #expect(talk.handsFree.pending?.question == "Send as a message to Inventory?")
-        #expect(talk.sent.isEmpty)
-        if yes { await talk.handsFree.confirm() } else { talk.handsFree.cancelPending() }
-        #expect(talk.handsFree.pending == nil)
-        #expect(talk.sent.count == (yes ? 1 : 0))
-        await talk.handsFree.confirm()
-        #expect(talk.sent.count == (yes ? 1 : 0))
+        #expect(talk.handsFree.pending?.detail == "123456")
+        #expect(talk.voice.spoken.last?.contains("123456") == true)
+        talk.model.go(to: docs)
+        await talk.workspace.open(docs)
+        #expect(talk.workspace.chats[docs]?.handoffs.count == 1)
 
-        await talk.handsFree.heard("Tell inventory check the shipment")
-        #expect(talk.handsFree.pending == nil)
-        #expect(talk.sent.last == .string("Check the shipment"))
+        await talk.handsFree.confirm()
+        #expect(talk.sent.isEmpty)
+        #expect(talk.handsFree.pending?.detail == "123456\n" + Self.told)
+        #expect(talk.handsFree.pending?.image == Data([1, 2, 3]))
+        #expect(talk.voice.spoken.last?.contains(Self.told) == true)
+        await talk.handsFree.confirm()
+        #expect(talk.sent == [.string("123456")])
+
+        // Known from the start: said on the first card.
+        await talk.handsFree.heard("Take a photo caption 123456")
+        #expect(talk.handsFree.pending?.detail == "123456\n" + Self.told)
+        await talk.handsFree.heard("No")
+        #expect(talk.sent.count == 1)
     }
 
-    /// A request come while words wait for a yes: they are asked about it before anything goes, and a code isn't sent.
+    /// A request come while words wait for a yes: they are asked about it before anything goes.
     @Test(arguments: ["Run one", "123456"]) func aRequestComeSinceIsAskedAbout(said: String) async throws {
         let question = #""text":"Which shelf?","parts":[{"start":0,"end":12,"block":{"v":1,"kind":"ask","question":"Which shelf?","options":["Left","Right"]}}]"#
         let talk = try await start(question, said: said)
@@ -251,7 +274,9 @@ import Testing
         talk.workspace.apply(.event(try JSONDecoder().decode(HubEvent.self, from: Data(event.utf8))))
         await talk.handsFree.confirm()
         #expect(talk.sent.isEmpty)
-        #expect(talk.handsFree.pending?.detail == (said == "123456" ? nil : "“\(said)”\nThis answers its question.\nThis doesn't answer its request."))
+        #expect(talk.handsFree.pending?.detail == "“\(said)”\nThis answers its question.\n" + Self.told)
+        await talk.handsFree.confirm()
+        #expect(talk.sent == [.string(said)])
     }
 
     @Test(arguments: asks) func theChatShowsItOnlyWhileItIsOpen(fields: String, first: String) throws {

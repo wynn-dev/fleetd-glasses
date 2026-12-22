@@ -243,10 +243,9 @@ enum Screens {
             } else {
                 heading = "Send this answer?"
             }
-        case .message:
-            heading = "Send this?"
+        case .message, .photo:
+            heading = pending.image == nil ? "Send this?" : "Send photo?"
             words = pending.detail.components(separatedBy: "\n")
-        case .photo: heading = "Send photo?"
         }
         let width = pending.image == nil ? Layout.text : Layout.textBesideImage
         let titles = Double(GlassesText.lines(heading, .heading, width: width).count) * GlassesText.Style.heading.lineHeight + Layout.textGap
