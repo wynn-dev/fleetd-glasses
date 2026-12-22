@@ -499,6 +499,41 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         #expect(launch().chats[bakery]?.outgoing.isEmpty ?? true)
     }
 
+    /// It keeps its place, before what came since, when the app starts again.
+    @Test func whatDidNotGoKnowsWhatItCameAfter() async throws {
+        let first = launch()
+        hub.answer("chat_history", page([message(1), message(2)]))
+        hub.answer("chat_history", page([]))
+        await first.open(bakery)
+        hub.fail("chat_send", HubError(code: "disk_full", message: "The disk is full."))
+        #expect(await first.send("One", to: bakery) == "The disk is full.")
+        #expect(first.chats[bakery]?.outgoing.first?.failedAfter == 2)
+        first.settle()
+        #expect(launch().chats[bakery]?.outgoing.first?.failedAfter == 2)
+    }
+
+    /// The version before this kept no place for it: it gets one as the app starts, and keeps it.
+    @Test func whatDidNotGoBeforeAnUpdateGetsItsPlace() async throws {
+        let first = launch()
+        hub.answer("chat_history", page([message(1), message(2)]))
+        hub.answer("chat_history", page([]))
+        await first.open(bakery)
+        hub.fail("chat_send", HubError(code: "disk_full", message: "The disk is full."))
+        await first.send("One", to: bakery)
+        first.settle()
+        let kept = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.first { $0.lastPathComponent == "written.json" })
+        let paper = try String(contentsOf: kept, encoding: .utf8)
+        let before = paper.replacing(/"failedAfter":2,?/, with: "")
+        #expect(before != paper)
+        try before.write(to: kept, atomically: true, encoding: .utf8)
+
+        let updated = launch()
+        #expect(updated.chats[bakery]?.outgoing.first?.failure == "The disk is full.")
+        #expect(updated.chats[bakery]?.outgoing.first?.failedAfter == 2)
+        updated.settle()
+        #expect(try String(contentsOf: kept, encoding: .utf8).contains(#""failedAfter":2"#))
+    }
+
     private func question(_ seq: Int) -> String {
         message(seq, "lead", "Which oven?", more: #","parts":[{"start":0,"end":11,"block":{"v":1,"kind":"ask","question":"Which oven?","options":["Left","Right"]}}]"#)
     }
@@ -526,6 +561,49 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         await workspace.retry("id-1", to: bakery)
         #expect(hub.calls("chat_send").count == 2)
         #expect(workspace.chats[bakery]?.outgoing.isEmpty == true && workspace.openAsks(bakery).isEmpty)
+    }
+
+    /// Sent again from the glasses with the link still down: the pinch was a yes to what was asked by then.
+    @Test func whatIsRetriedOfflineFromTheGlassesAnswersNoQuestionThatCameMeanwhile() async throws {
+        let workspace = launch()
+        hub.answer("chat_history", page([message(1)]))
+        hub.answer("chat_history", page([]))
+        await workspace.open(bakery)
+        hub.fail("chat_send", HubError(code: "failed", message: "The disk is full."))
+        _ = await workspace.send("Turn it off", to: bakery)
+        hub.fail("chat_send", offline)
+        await workspace.retry("id-1", to: bakery, agreed: [])
+        #expect(workspace.chats[bakery]?.outgoing.first?.waiting == true)
+        for _ in 0..<2 {
+            hub.answer("chat_history", page([message(1), question(2)]))
+            hub.answer("chat_history", page([question(2)]))
+        }
+        workspace.apply(snapshot(lastSeqs: [bakery: 1]))
+        try await until("it is held") { workspace.chats[bakery]?.outgoing.first?.failure != nil }
+        #expect(hub.calls("chat_send").count == 2, "no one said yes to answering it")
+    }
+
+    /// Words said offline aren't sent by themselves beside a sign-in or a code asked for since: they may be meant for it.
+    @Test func whatWasSaidOfflineGoesPastNoRequestThatCameMeanwhile() async throws {
+        let workspace = launch()
+        hub.answer("chat_history", page([message(1)]))
+        hub.answer("chat_history", page([]))
+        await workspace.open(bakery)
+        hub.fail("chat_send", offline)
+        _ = await workspace.send("Try the other one", to: bakery)
+        let code = message(2, "lead", "", more: #","item":{"kind":"secret_request","requestId":"r1","state":"open","name":"beans","text":"To order beans."}"#)
+        for _ in 0..<2 {
+            hub.answer("chat_history", page([message(1), code]))
+            hub.answer("chat_history", page([code]))
+        }
+        workspace.apply(snapshot(lastSeqs: [bakery: 1]))
+        try await until("it is held") { workspace.chats[bakery]?.outgoing.first?.failure != nil }
+        #expect(workspace.chats[bakery]?.outgoing.first?.failure == "A request for the fleetd app came in first. Retry sends this as a message.")
+        #expect(hub.calls("chat_send").count == 1)
+        // The person says yes to it, and the workspace is there.
+        hub.answer("chat_send", sent(3, "id-1", "Try the other one"))
+        await workspace.retry("id-1", to: bakery, agreed: [])
+        #expect(hub.calls("chat_send").count == 2 && workspace.chats[bakery]?.outgoing.isEmpty == true)
     }
 
     /// A question ending in code, and one only the workspace counts as such.

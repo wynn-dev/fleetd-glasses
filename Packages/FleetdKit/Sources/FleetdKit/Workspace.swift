@@ -181,6 +181,11 @@ public final class Workspace {
             guard !written.outgoing.isEmpty else { continue }
             restore(ref)
             chats[ref, default: ChatLog()].outgoing = written.outgoing
+            // Kept by a version that didn't note its place: it stands after what this phone has by now.
+            let unplaced = written.outgoing.indices.filter { written.outgoing[$0].failure != nil && written.outgoing[$0].failedAfter == nil }
+            guard !unplaced.isEmpty else { continue }
+            for at in unplaced { chats[ref]!.outgoing[at].failedAfter = newest(ref) }
+            keepWritten(ref)
         }
     }
 
@@ -561,10 +566,11 @@ public final class Workspace {
 
     /// Sends `text` (and a photo, first uploaded) to the bot's lead. It shows at once; a failure stays on it, to retry.
     /// Returns why this message didn't go, `nil` once it went: other messages failing meanwhile aren't its outcome.
-    /// For what is said to the glasses: it answers no question that comes before it goes, as no one said yes to that.
+    /// For what is said to the glasses: it goes past no question or request that comes before it goes, as no one said yes
+    /// to that. `agreed`: the messages with those they did say yes to, known here or not.
     @discardableResult
-    public func send(_ text: String, photo: Photo? = nil, to ref: ProjectRef) async -> String? {
-        await deliver(add(Draft(text: text, photos: photo.map { [$0] } ?? []), answering: questions(ref), to: ref), to: ref)
+    public func send(_ text: String, photo: Photo? = nil, to ref: ProjectRef, agreed: Set<String> = []) async -> String? {
+        await deliver(add(Draft(text: text, photos: photo.map { [$0] } ?? []), answering: waiting(ref).union(agreed), to: ref), to: ref)
     }
 
     /// Sends what was written, and clears it. Its row is there when this returns; the rest follows by itself.
@@ -575,11 +581,13 @@ public final class Workspace {
         Task { await deliver(id, to: ref) }
     }
 
-    /// Sends a failed message again: the person's own tap, so it may answer whatever is asked by now.
-    public func retry(_ id: String, to ref: ProjectRef) async {
+    /// Sends a failed message again: the person's own tap, so it may answer whatever is asked by now. From the glasses
+    /// it comes with what they `agreed` to, as `send` does.
+    public func retry(_ id: String, to ref: ProjectRef, agreed: Set<String>? = nil) async {
+        let answering = agreed.map { waiting(ref).union($0) }
         change(id, in: ref) {
             $0.failure = nil
-            $0.answering = nil
+            $0.answering = answering
             // The workspace may have let go of a photo no message used.
             $0.uploaded = [:]
         }
@@ -605,7 +613,12 @@ public final class Workspace {
     private func change(_ id: String, in ref: ProjectRef, _ body: (inout OutgoingMessage) -> Void) {
         guard let at = chats[ref]?.outgoing.firstIndex(where: { $0.id == id }) else { return }
         body(&chats[ref]!.outgoing[at])
+        let row = chats[ref]!.outgoing[at]
+        chats[ref]!.outgoing[at].failedAfter = row.failure == nil ? nil : row.failedAfter ?? newest(ref)
     }
+
+    /// The newest message known of a chat: 0 while it has none.
+    private func newest(_ ref: ProjectRef) -> Int { max(chats[ref]?.messages.last?.seq ?? 0, bot(ref)?.chat?.lastSeq ?? 0) }
 
     /// Sends one message once those before it went. Why it didn't go, if so.
     @discardableResult
@@ -639,14 +652,22 @@ public final class Workspace {
         return Set(cards.map(\.messageId) + words.filter { mine($0.for) }.map(\.messageId))
     }
 
-    /// Whether a bot asked something since: read from the workspace first when the link was down meanwhile.
-    private func askedMore(than answering: Set<String>, _ ref: ProjectRef, reading: Bool) async throws(HubError) -> Bool {
+    /// The sign-ins, codes and imports open in a chat, as far as they are known here: a teammate's too (`WaitingOnMe`).
+    private func requests(_ ref: ProjectRef) -> Set<String> {
+        Set(WaitingOnMe.requests(at: ref, listed: bot(ref)?.chat, in: chats[ref]).map(\.id))
+    }
+
+    private func waiting(_ ref: ProjectRef) -> Set<String> { questions(ref).union(requests(ref)) }
+
+    /// Why words can't go yet: what a bot asked since, read from the workspace first when the link was down meanwhile.
+    private func askedMore(than answering: Set<String>, _ ref: ProjectRef, reading: Bool) async throws(HubError) -> String? {
         if reading {
             let seen = bot(ref)?.chat?.lastSeq ?? .max
             install(try await newestPage(ref), in: ref, seen: seen)
             guard await readAsks(ref) else { throw HubError(code: phase == .live ? "timeout" : "disconnected", message: "The workspace didn't answer in time.") }
         }
-        return !questions(ref).isSubset(of: answering)
+        if !questions(ref).isSubset(of: answering) { return "A question came in first. Retry sends this as the answer." }
+        return requests(ref).isSubset(of: answering) ? nil : "A request for the fleetd app came in first. Retry sends this as a message."
     }
 
     /// `written`: the connection it was handed over on.
@@ -669,10 +690,10 @@ public final class Workspace {
                 keep(photo.data, as: Self.imageKey(taken, Self.imageSide))
                 change(id, in: ref) { $0.uploaded[photo.id] = taken }
             }
-            if let answering = row.answering, try await askedMore(than: answering, ref, reading: late) {
+            if let answering = row.answering, let why = try await askedMore(than: answering, ref, reading: late) {
                 change(id, in: ref) {
                     $0.unanswered = false
-                    $0.failure = "A question came in first. Retry sends this as the answer."
+                    $0.failure = why
                 }
                 return keepWritten(ref)
             }

@@ -2,8 +2,8 @@ import AVFoundation
 
 /// What the speaker is doing, as it changes.
 public enum SpeakerEvent: Sendable, Equatable {
-    /// It started saying these words.
-    case speaking(String)
+    /// It started saying these words, a sentence of this reply when it is one with an id.
+    case speaking(String, reply: String? = nil)
     /// It has nothing left to say: everything queued was said, or it was interrupted.
     case idle(interrupted: Bool)
 }
@@ -32,7 +32,16 @@ public final class VoiceSpeaker {
 
     private let voice: any SpeechVoice
     private let report: AsyncStream<SpeakerEvent>.Continuation
-    private var queue: [String] = []
+    private var queue: [(text: String, reply: String?)] = []
+    /// The replies said so far, by id: a sentence is said once, and nothing more of one that was cut off.
+    private var progress: [String: Progress] = [:]
+
+    private struct Progress {
+        var said: [String] = []
+        var length = 0
+        /// Nothing more of it is said: it was said whole, reached the limit, or was interrupted.
+        var isOver = false
+    }
 
     public init(voice: (any SpeechVoice)? = nil, limit: Int = SpeechText.defaultLimit) {
         self.voice = voice ?? SystemVoice()
@@ -41,12 +50,35 @@ public final class VoiceSpeaker {
         self.voice.onFinish = { [weak self] in self?.sayNext() }
     }
 
-    /// Queues a lead's reply, cleaned of Markdown and cut to the limit. A reply with nothing to say is skipped.
-    public func speak(_ reply: String) {
-        let text = SpeechText.spoken(reply, limit: limit)
-        guard !text.isEmpty else { return }
-        lastReply = text
-        enqueue(text)
+    /// Queues a lead's reply, cleaned of Markdown, a sentence at a time, up to the limit. One with nothing to say is
+    /// skipped.
+    ///
+    /// A reply still being written is given again as it grows, with its `id` and `finished` false: each sentence is
+    /// queued once, as soon as it is whole. `more` is said in place of what is over the limit.
+    public func speak(_ reply: String, id: String? = nil, finished: Bool = true, more: String = SpeechText.more) {
+        var progress = id.flatMap { self.progress[$0] } ?? Progress()
+        guard !progress.isOver else { return }
+        let sentences = finished ? SpeechText.sentences(reply) : SpeechText.ready(reply)
+        // The final text may differ from the streamed one: it goes on after the last sentence said.
+        let start = sentences.starts(with: progress.said) ? progress.said.count
+            : progress.said.last.flatMap { sentences.lastIndex(of: $0) }.map { $0 + 1 } ?? min(progress.said.count, sentences.count)
+        var next = Array(sentences[start...])
+        while let sentence = next.first {
+            guard progress.length + sentence.count <= limit else {
+                let cut = progress.said.isEmpty ? [SpeechText.cut(sentence, limit: limit)] : []
+                progress.said += cut + [more]
+                (cut + [more]).forEach { enqueue($0, reply: id) }
+                progress.isOver = true
+                break
+            }
+            next.removeFirst()
+            progress.said.append(sentence)
+            progress.length += sentence.count + 1
+            enqueue(sentence, reply: id)
+        }
+        if finished { progress.isOver = true }
+        if !progress.said.isEmpty { lastReply = progress.said.joined(separator: " ") }
+        if let id { self.progress[id] = progress }
     }
 
     /// Queues a short line of the app's own, said as written: "Sent to Atlas."
@@ -71,17 +103,18 @@ public final class VoiceSpeaker {
         lastReply = nil
     }
 
-    /// The person barged in: stops mid-word and drops everything queued.
+    /// The person barged in: stops mid-word and drops everything queued. A reply still being written isn't taken up again.
     public func interrupt() {
         queue = []
+        for id in progress.keys { progress[id]?.isOver = true }
         guard isSpeaking else { return }
         voice.stop()
         isSpeaking = false
         report.yield(.idle(interrupted: true))
     }
 
-    private func enqueue(_ text: String) {
-        queue.append(text)
+    private func enqueue(_ text: String, reply: String? = nil) {
+        queue.append((text, reply))
         if !isSpeaking { sayNext() }
     }
 
@@ -91,9 +124,9 @@ public final class VoiceSpeaker {
             isSpeaking = false
             return
         }
-        let text = queue.removeFirst()
+        let (text, reply) = queue.removeFirst()
         isSpeaking = true
-        report.yield(.speaking(text))
+        report.yield(.speaking(text, reply: reply))
         voice.say(text)
     }
 }

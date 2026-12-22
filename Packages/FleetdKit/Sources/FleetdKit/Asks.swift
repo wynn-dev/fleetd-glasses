@@ -168,7 +168,7 @@ extension ChatMessage {
     }
 
     /// Streamed words without the `[m12]` marks that open a paragraph, which the final message carries as `answers`.
-    static func unmarked(_ text: String) -> String {
+    public static func unmarked(_ text: String) -> String {
         text.replacing(/(^|\n)([ \t]*)(?:\[m[1-9][0-9]*\][ \t]*,?[ \t]*)+/) { "\($0.output.1)\($0.output.2)" }
     }
 }

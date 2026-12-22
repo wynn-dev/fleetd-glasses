@@ -49,6 +49,74 @@ public struct GlassesScreen: Sendable, Equatable {
         }
     }
 
+    /// A conversation, instead of a card of words: whose it is, then what was said, the person's words set in from the
+    /// left and the lead's as wide as the display. It keeps one height, so the words and the bar stay where they are
+    /// while a reply is written.
+    public struct Thread: Sendable, Equatable {
+        public enum From: Sendable, Equatable {
+            case you, lead
+            /// What is happening rather than what was said ("Working"), where the reply will be.
+            case status
+        }
+
+        public struct Paragraph: Sendable, Equatable {
+            public enum Tone: Sendable, Equatable {
+                case plain
+                /// A heading: small, over what it names.
+                case label
+                /// A quote, code, a card: there, but not the lead's own sentences.
+                case quiet
+            }
+
+            /// Cut where they wrap (`GlassesText.lines`), so what is shown stays put as more words come.
+            public let lines: [String]
+            public let tone: Tone
+            /// A list's mark, on the first line: the words hang beside it.
+            public let mark: String?
+            /// How far in it is set, its mark included.
+            public let indent: Double
+
+            public init(_ lines: [String], _ tone: Tone = .plain, mark: String? = nil, indent: Double = 0) {
+                self.lines = lines
+                self.tone = tone
+                self.mark = mark
+                self.indent = indent
+            }
+
+            public var style: GlassesText.Style { tone == .label ? .meta : .body }
+            public var height: Double { Double(lines.count) * style.lineHeight }
+        }
+
+        public struct Bubble: Sendable, Equatable {
+            public let from: From
+            public let paragraphs: [Paragraph]
+
+            public init(_ from: From, _ paragraphs: [Paragraph]) {
+                self.from = from
+                self.paragraphs = paragraphs
+            }
+
+            public var height: Double {
+                2 * Layout.bubblePadding + paragraphs.reduce(0) { $0 + $1.height } + Double(max(0, paragraphs.count - 1)) * Layout.textGap
+            }
+        }
+
+        public let name: String
+        /// A few small words beside the name: "Listening", another bot that replied, when this was said.
+        public let status: String?
+        public let bubbles: [Bubble]
+
+        public init(name: String, status: String? = nil, bubbles: [Bubble]) {
+            let beside = status.map { GlassesText.width($0, .meta) + Layout.iconGap } ?? 0
+            self.name = GlassesText.fitted(name, .meta, width: Layout.text - beside - 8)
+            self.status = status
+            self.bubbles = bubbles
+        }
+
+        /// What the bubbles leave empty over the bar.
+        var rest: Double { max(0, Layout.bubbles - bubbles.reduce(0) { $0 + Layout.gap + $1.height }) }
+    }
+
     /// Which screen this is, never shown: a press carries it, so one made on an older screen is told apart. It stays
     /// the same while a screen only updates itself (words arriving, a bot starting to work).
     public var id: String
@@ -62,6 +130,8 @@ public struct GlassesScreen: Sendable, Equatable {
     public var lines: Bool
     /// Small lines under the words: a page number, what to do elsewhere.
     public var note: [String]
+    /// The conversation, instead of all the words above.
+    public var thread: Thread?
     /// A photo, as JPEG, beside the words.
     public var image: Data?
     public var controls: [Control]
@@ -90,6 +160,12 @@ public struct GlassesScreen: Sendable, Equatable {
         self.wakes = wakes
     }
 
+    /// A bot's conversation over its bar.
+    public init(id: String, thread: Thread, controls: [Control], focus: String? = nil, wakes: Bool = true) {
+        self.init(id: id, controls: controls, focus: focus, wakes: wakes)
+        self.thread = thread
+    }
+
     /// The control a pinch presses before any swipe.
     public var focused: String? { focus ?? controls.first?.id ?? rows.first?.id }
 
@@ -113,6 +189,15 @@ public struct GlassesScreen: Sendable, Equatable {
         public static let button = 88.0
         /// How tall the words on the card can be with only the bar under it.
         public static let words = side - edge - bottom - gap - button - 2 * cardPadding.vertical
+        /// The name over a conversation.
+        public static let namePadding = 8.0
+        public static let name = GlassesText.Style.meta.lineHeight + 2 * namePadding
+        /// How tall the bubbles under it can be, each with the gap over it.
+        public static let bubbles = side - edge - bottom - gap - button - name
+        public static let bubblePadding = 14.0
+        /// How far in the person's own words are set, and what they can be wide.
+        public static let inset = 72.0
+        public static let yours = text - inset
         /// The largest a photo is drawn: the words stay beside it.
         public static let image = (width: 260.0, height: 260.0)
         /// What the words beside a photo can be wide.

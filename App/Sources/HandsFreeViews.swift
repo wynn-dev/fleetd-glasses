@@ -127,10 +127,17 @@ private struct ConfirmCard: View {
                         .foregroundStyle(Theme.label)
                     // All of it, whatever its length: a yes is to what is shown.
                     ScrollView {
-                        Text(pending.detail)
-                            .font(isCommand ? .footnote.monospaced() : .subheadline)
-                            .foregroundStyle(Theme.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(pending.words)
+                                .font(isCommand ? .footnote.monospaced() : .subheadline)
+                                .foregroundStyle(Theme.label)
+                            ForEach(pending.notes, id: \.self) { note in
+                                Text(note)
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .scrollBounceBehavior(.basedOnSize)
                     .frame(maxHeight: 200)
@@ -163,7 +170,7 @@ private struct ConfirmCard: View {
 
     private var confirmWord: String {
         switch pending.action {
-        case .photo, .message: "Send"
+        case .send: "Send"
         case .answer(_, let option): option == "Approve" || option == "Deny" ? option : "Confirm"
         }
     }
@@ -189,7 +196,7 @@ struct TalkButton: View {
                     Text(listening ? "Done talking" : "Talk")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(Theme.label)
-                    Text(listening ? "Tap when you've said it" : "“Tell inventory …” · “Status”")
+                    Text(listening ? "Tap when you've said it" : "“Tell inventory …” or “Status”")
                         .font(.footnote)
                         .foregroundStyle(Theme.secondary)
                         .lineLimit(1)

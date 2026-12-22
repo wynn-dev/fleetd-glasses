@@ -54,6 +54,18 @@ public struct WaitingOnMe: Equatable, Sendable {
     /// How many more wait after the top one.
     public var more: Int { max(0, asks.count - 1) }
 
+    /// The requests open in one chat: from its messages, `read` where what waits there was, and its chat state's list.
+    static func requests(at ref: ProjectRef, listed state: ProjectChatState?, in log: ChatLog?, read: [ChatMessage] = []) -> [Request] {
+        // The chat's own copy is the newer one.
+        let loaded = log?.known ?? []
+        let held = Set(loaded.map(\.messageId))
+        let known = read.filter { !held.contains($0.messageId) } + (log?.handoffs ?? [])
+        // Those only its chat state lists, less any the chat has as closed since.
+        let settled = Set(known.map(\.messageId) + loaded.filter { $0.handoff != nil }.map(\.messageId))
+        let listed = (state?.openItems ?? []).filter { $0.isRequest && !settled.contains($0.messageId) }
+        return known.map { Request(id: $0.messageId, project: ref, title: $0.handoff?.title) } + listed.map { Request(id: $0.messageId, project: ref, title: nil) }
+    }
+
     /// - Parameters:
     ///   - watched: the chat on screen, kept live: once its page and what waits behind it are read, it is the truth for
     ///     its bot. Every other bot is told by its chat state, and a read made at that same state.
@@ -74,14 +86,8 @@ public struct WaitingOnMe: Equatable, Sendable {
             let last = reads[bot.ref]
             let read = last.flatMap { $0.state == bot.chat && $0.revision == revisions[bot.ref, default: 0] ? $0 : nil }
             let log = chats[bot.ref]
-            // The chat's own copy is the newer one. Without it, those last read count until they are read again.
-            let loaded = Set((log?.known ?? []).map(\.messageId))
-            let told = (log?.waitingRead == true ? read : last)?.requests ?? []
-            let known = told.filter { !loaded.contains($0.messageId) } + (log?.handoffs ?? [])
-            // Those only its chat state lists, less any the chat has as closed since.
-            let settled = Set(known.map(\.messageId) + (log?.known ?? []).filter { $0.handoff != nil }.map(\.messageId))
-            let listed = (bot.chat?.openItems ?? []).filter { $0.isRequest && !settled.contains($0.messageId) }
-            requests += known.map { Request(id: $0.messageId, project: bot.ref, title: $0.handoff?.title) } + listed.map { Request(id: $0.messageId, project: bot.ref, title: nil) }
+            // Those last read count until they are read again, unless the chat has them.
+            requests += Self.requests(at: bot.ref, listed: bot.chat, in: log, read: (log?.waitingRead == true ? read : last)?.requests ?? [])
             let onScreen = bot.ref == watched && log?.loading == false && log?.error == nil && log?.waitingRead == true
             if onScreen, let log {
                 // Questions in words only while the hub says something waits: it knows best what still needs an answer.

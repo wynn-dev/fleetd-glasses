@@ -232,6 +232,27 @@ import Testing
         #expect(silence.isOver)
     }
 
+    @Test func aFinishedSentenceNeedsLessSilence() {
+        for (words, ends) in [("Ship it.", 1000), ("Ship it", 1500), ("Is it done?", 1000), ("Ship it. Then", 1500)] {
+            var silence = SilenceDetector(silenceTimeout: .milliseconds(1500), sentenceTimeout: .milliseconds(1000), noSpeechTimeout: .seconds(8))
+            silence.transcriptChanged(to: words)
+            silence.heard(.milliseconds(ends - 1))
+            #expect(!silence.isOver, "\(words)")
+            silence.heard(.milliseconds(1))
+            #expect(silence.isOver, "\(words)")
+        }
+    }
+
+    @Test func marksAddedLaterAreNotMoreWords() {
+        var silence = SilenceDetector(silenceTimeout: .milliseconds(1500), sentenceTimeout: .milliseconds(1000), noSpeechTimeout: .seconds(8))
+        silence.transcriptChanged(to: "ship it")
+        silence.heard(.milliseconds(900))
+        silence.transcriptChanged(to: "Ship it.")
+        #expect(!silence.isOver)
+        silence.heard(.milliseconds(100))
+        #expect(silence.isOver)
+    }
+
     @Test func givesUpWhenNothingIsSaid() {
         var silence = SilenceDetector(silenceTimeout: .milliseconds(1500), noSpeechTimeout: .seconds(8))
         silence.heard(.milliseconds(7900))

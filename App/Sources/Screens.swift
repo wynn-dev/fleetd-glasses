@@ -27,16 +27,18 @@ enum Screens {
 
     // MARK: - Home
 
-    /// The bots that need the person, then those working, then the one spoken to. With none of the first two it says
-    /// so, over that one and the last few.
-    static func home(bots: [Bot], waiting: WaitingOnMe, current: Bot?, offline: Bool) -> GlassesScreen {
+    /// The bots that need the person, those that didn't get a message, those with news, then those working, then the one
+    /// spoken to, and the last few to make up three. With none of the first four it says so.
+    static func home(bots: [Bot], waiting: WaitingOnMe, unsent: [ProjectRef] = [], news: [ProjectRef] = [], current: Bot?, offline: Bool) -> GlassesScreen {
         func row(_ bot: Bot, _ icon: GlassesScreen.Icon?, _ detail: String?) -> Row {
             Row(id: open(bot.ref), lead: icon.map { .icon($0) }, title: name(bot.title, width: Row.titleWidth(detail: detail)), detail: detail)
         }
         var needing: [ProjectRef] = []
         for ref in waiting.asks.map(\.project) + waiting.inWords.map(\.projectRef) + waiting.checking + bots.filter({ $0.activity == .needsYou }).map(\.ref) where !needing.contains(ref) { needing.append(ref) }
         let needs = needing.compactMap { ref in bots.first { $0.ref == ref } }
-        let working = bots.filter { $0.activity == .working && !needing.contains($0.ref) }
+        let told = (unsent.map { ($0, "Not sent") } + news.filter { !unsent.contains($0) }.map { ($0, "New") }).filter { !needing.contains($0.0) }
+            .compactMap { ref, what in bots.first { $0.ref == ref }.map { ($0, what) } }
+        let working = bots.filter { bot in bot.activity == .working && !needing.contains(bot.ref) && !told.contains { $0.0 == bot } }
         var rows = needs.map { bot in
             let asks = waiting.asks.filter { $0.project == bot.ref }
             let count = asks.count + waiting.inWords.count { $0.projectRef == bot.ref }
@@ -50,14 +52,11 @@ enum Screens {
             }
             return row(bot, .needsYou, detail)
         }
-        rows += working.map { row($0, .working, "Working") }
+        rows += told.map { row($0, nil, $1) } + working.map { row($0, .working, "Working") }
         let quiet = rows.isEmpty
-        if quiet {
-            let recent = bots.sorted { ($0.lastActive ?? .distantPast) > ($1.lastActive ?? .distantPast) }
-            rows = ([current].compactMap { $0 } + recent.filter { $0 != current }).prefix(3).map { row($0, nil, nil) }
-        } else if let current, !needs.contains(current), !working.contains(current) {
-            rows.append(row(current, nil, nil))
-        }
+        let others = bots.filter { bot in bot != current && !rows.contains { $0.id == open(bot.ref) } }.sorted { ($0.lastActive ?? .distantPast) > ($1.lastActive ?? .distantPast) }
+        rows += [current].compactMap { $0 }.filter { bot in !rows.contains { $0.id == open(bot.ref) } }.map { row($0, nil, nil) }
+        rows += others.prefix(max(0, 3 - rows.count)).map { row($0, nil, nil) }
         return GlassesScreen(
             id: "home", caption: offline ? "Reconnecting" : nil, heading: quiet ? "All quiet" : nil,
             controls: [talk], aside: current.map { "to \(name($0.title, .meta, width: 380))" } ?? "to any bot", rows: rows, wakes: false)
@@ -69,73 +68,45 @@ enum Screens {
                       text: [paired ? "Getting your bots" : "Pair your workspace on your phone"], controls: paired ? [talk] : [], wakes: false)
     }
 
-    // MARK: - A bot
+    // MARK: - A conversation
 
-    /// A bot's latest reply, a page at a time.
-    static func bot(_ bot: Bot, reply: ChatMessage?, log: ChatLog?, page: Int) -> GlassesScreen {
-        var words = reply.map { paragraphs(of: $0) } ?? []
-        if words.isEmpty { words = [log?.error ?? (log?.loading ?? true ? "Loading" : "No reply yet")] }
-        let pages = titled(words)
-        let at = min(page, pages.count - 1)
-        // Loaded, or not to be, is another screen than loading: it shows at once.
-        let state = reply?.id ?? (log?.loading ?? true ? "loading" : "")
-        let caption: String? = switch bot.activity {
-        case .needsYou: "Needs you"
-        case .working: "Working"
-        case .asleep, .idle: nil
+    static let newest = Control("newest", "Newest")
+    static let earlier = Control("earlier", "Earlier")
+
+    /// A bot's conversation at one of its pages. While the reply goes on by itself Talk is alone in the bar: nothing can
+    /// move the highlight off it. `retry` is a message on this page: highlighted first only as the newest there is.
+    static func conversation(_ bot: Bot, pages: [Conversation.Page], at spot: Conversation.Spot, status: String?, retry: String?, isNewest: Bool, isEarlier: Bool, goesOn: Bool, pinched: String?) -> GlassesScreen {
+        let at = min(spot.page, pages.count - 1)
+        let isMore = at < pages.count - 1
+        var controls = [talk]
+        if !goesOn {
+            if let retry { controls.insert(Control("retry.\(retry)", "Retry"), at: isNewest ? 0 : 1) }
+            if isMore { controls.append(next) }
+            // Five don't fit in the bar: reading back, both ways on stay.
+            let isFull = retry != nil && isMore && isEarlier
+            if isEarlier, !isFull || !spot.following { controls.append(earlier) }
+            if !isFull || spot.following { controls.append(spot.following ? home : newest) }
         }
-        return paged(id: "bot:\(bot.ref.machineId)/\(bot.ref.projectId):\(state)", caption: caption, heading: name(bot.title, .heading), pages: pages, at: at, controls: [talk])
+        // The next pinch reads on the same way, and never opens the microphone where that way ends.
+        let focus: Control? = switch pinched {
+        case "next" where isMore: next
+        case "earlier" where !spot.following: isEarlier ? earlier : isMore ? next : newest
+        default: nil
+        }
+        return GlassesScreen(id: "bot:\(bot.ref.machineId)/\(bot.ref.projectId)", thread: GlassesScreen.Thread(name: bot.title, status: status, bubbles: pages[at].bubbles),
+                             controls: controls, focus: focus.flatMap { controls.contains($0) ? $0.id : nil })
     }
 
-    /// The newest finished reply with words, else the one pinned as the wearer reads it.
-    static func reply(in log: ChatLog?, id: String?) -> ChatMessage? {
-        let replies = (log?.known ?? []).filter { $0.author == "lead" && $0.isFinal }
-        return replies.first { $0.id == id } ?? replies.last { !paragraphs(of: $0).isEmpty }
+    /// When something was said: "10:42", "Mon 10:42", "12 Dec".
+    static func when(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return date.formatted(.dateTime.hour().minute()) }
+        if date > now.addingTimeInterval(-6 * 86_400) { return date.formatted(.dateTime.weekday(.abbreviated).hour().minute()) }
+        return date.formatted(.dateTime.day().month(.abbreviated))
     }
 
-    /// A reply's words, a paragraph each and without Markdown's marks. What a line can't hold is named instead.
-    static func paragraphs(of message: ChatMessage) -> [String] {
-        message.bubbles.flatMap { bubble -> [String] in
-            switch bubble {
-            case .words(let words, _): paragraphs(words)
-            case .ask(let question, _, _, _): [question]
-            case .image: ["Picture on your phone"]
-            case .file(let file): ["\(file.name) on your phone"]
-            case .card(let card, _): ["\(card.summary) on your phone"]
-            }
-        }
-    }
-
-    static func paragraphs(_ markdown: String) -> [String] {
-        let text = markdown
-            .replacingOccurrences(of: #"```[\s\S]*?(```|$)"#, with: "\n\nCode on your phone\n\n", options: .regularExpression)
-            .replacingOccurrences(of: #"!?\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
-            // Emphasis hugs its words; a lone star, a snake_case name or code isn't it.
-            .replacingOccurrences(of: #"(?<![\w*`])([*_]{1,3})(?=\S)(.+?)(?<=\S)\1(?![\w*`])"#, with: "$2", options: .regularExpression)
-            .replacingOccurrences(of: #"~~|`"#, with: "", options: .regularExpression)
-        var paragraphs: [String] = []
-        var joins = false
-        for line in text.components(separatedBy: .newlines) {
-            let line = line.trimmingCharacters(in: .whitespaces)
-            // Blank lines, rules and a table's own ruling.
-            if line.allSatisfy({ "-*_=|: ".contains($0) }) {
-                joins = false
-                continue
-            }
-            let mark = line.range(of: #"^(#{1,6}|>|[-*+]|\d+[.)])\s+"#, options: .regularExpression)
-            var words = line
-            if let mark {
-                let bullet = "-*+".contains(line[mark].first ?? " ")
-                if bullet || "#>".contains(line[mark].first ?? " ") { words = (bullet ? "- " : "") + line[mark.upperBound...] }
-            }
-            if line.hasPrefix("|") {
-                words = line.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", ")
-            }
-            if joins, mark == nil, !line.hasPrefix("|"), let last = paragraphs.popLast() { words = last + " " + words }
-            paragraphs.append(words)
-            joins = !line.hasPrefix("|") && !line.hasPrefix("#")
-        }
-        return paragraphs
+    /// "docs replied", or how many did.
+    static func replied(_ bot: String?, count: Int) -> String {
+        bot.map { "\(name($0, .meta, width: 200)) replied" } ?? "\(count) replied"
     }
 
     // MARK: - What waits
@@ -197,18 +168,31 @@ enum Screens {
 
     // MARK: - Talking
 
-    /// Listening. The words fill three lines that stay where they are: only the last moves up when a fourth begins.
-    static func listening(to bot: String?, words: String) -> GlassesScreen {
-        GlassesScreen(id: "listening", caption: bot.map { captioned("To \($0)") } ?? "Say who it's for first", heading: "Listening", text: slots(words), lines: true,
-                      controls: [Control("done", "Done"), cancel])
+    /// Listening. In a conversation the person's words grow where they stay once sent, under the question they answer,
+    /// if one waits. With no bot to talk to yet they fill three lines, of which only the last moves.
+    static func listening(to bot: String?, answering question: String?, words: String) -> GlassesScreen {
+        let controls = [Control("done", "Done"), cancel]
+        guard let bot else {
+            return GlassesScreen(id: "listening", caption: "Say who it's for first", heading: "Listening", text: slots(words), lines: true, controls: controls)
+        }
+        typealias Bubble = GlassesScreen.Thread.Bubble
+        var bubbles: [Bubble] = []
+        if let question {
+            let width = Layout.text - 8
+            bubbles.append(Bubble(.lead, [.init(GlassesText.lines(GlassesText.fitted(question, width: width, lines: 3), width: width))]))
+        }
+        let room = Layout.bubbles - bubbles.reduce(0) { $0 + Layout.gap + $1.height } - Layout.gap - 2 * Layout.bubblePadding
+        let lines = GlassesText.lines(words, width: Layout.yours - 8).suffix(Int(room / line))
+        bubbles.append(Bubble(.you, [lines.isEmpty ? .init(["Go ahead"], .quiet) : .init(Array(lines))]))
+        return GlassesScreen(id: "listening", thread: GlassesScreen.Thread(name: bot, status: "Listening", bubbles: bubbles), controls: controls)
     }
 
-    /// Sending or sent, in listening's own shape, so the words stay where they were said. Why something failed is read
-    /// whole, a page at a time.
+    /// Something being done, or done. Why something failed is read whole, a page at a time, over what the person said:
+    /// they needn't remember it.
     static func moment(_ moment: HandsFree.Moment, page: Int) -> GlassesScreen {
         let caption = moment.bot.map { captioned("To \($0)") }
         if moment.failed {
-            var screen = paged(id: "moment:\(moment.id)", caption: caption, heading: moment.heading, pages: titled([moment.words]), at: page, controls: [talk])
+            var screen = paged(id: "moment:\(moment.id)", caption: caption, heading: moment.heading, pages: titled([moment.words] + (moment.said.map { ["“\($0)”"] } ?? [])), at: page, controls: [talk])
             if page == 0 { screen.controls.removeAll { $0 == back } }
             screen.controls.append(home)
             return screen
@@ -232,7 +216,7 @@ enum Screens {
     /// What waits for a second pinch, whole: over several pages, Confirm comes with the last one.
     static func confirm(_ pending: HandsFree.Confirmation, page: Int) -> GlassesScreen {
         let heading: String
-        var words = [pending.detail]
+        var words = [pending.words]
         var command = false
         switch pending.action {
         case .answer(let ask, let option):
@@ -243,16 +227,21 @@ enum Screens {
             } else {
                 heading = "Send this answer?"
             }
-        case .message, .photo:
+        case .send:
             heading = pending.image == nil ? "Send this?" : "Send photo?"
-            words = pending.detail.components(separatedBy: "\n")
         }
         let width = pending.image == nil ? Layout.text : Layout.textBesideImage
         let titles = Double(GlassesText.lines(heading, .heading, width: width).count) * GlassesText.Style.heading.lineHeight + Layout.textGap
-        let pages = GlassesText.pages(words, height: Layout.words - titles - 2 * small, width: width)
+        var notes = pending.notes
+        var room = Layout.words - titles - 2 * small
+        let noted = notes.map { Double(GlassesText.lines($0, .meta, width: width).count) * GlassesText.Style.meta.lineHeight + Layout.textGap }.reduce(0, +)
+        // More of them than leaves room for the words are read after those.
+        if room - noted >= 2 * line { room -= noted } else { (words, notes) = (words + notes, []) }
+        let pages = GlassesText.pages(words, height: room, width: width)
         var screen = paged(id: "confirm:\(pending.id)", caption: captioned("To \(pending.bot)", width: width), heading: heading, pages: pages, at: page, controls: [])
         let isLast = page >= pages.count - 1
         screen.image = pending.image
+        screen.note = notes.map { GlassesText.breakable($0, .meta, width: width) } + screen.note
         screen.controls = (isLast ? [Control("confirm", "Confirm")] : [next]) + [cancel]
             + (page > 0 ? [back] : []) + (command ? [Control("command", "Command")] : [])
         screen.focus = nil

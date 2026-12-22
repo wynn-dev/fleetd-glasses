@@ -18,11 +18,14 @@ public final class VoiceListener {
     public struct Options: Sendable, Equatable {
         /// How long the person may pause before the utterance is taken as finished. `nil` listens until `stop()`.
         public var silenceTimeout: Duration?
+        /// The same, once the words end as a sentence does (".", "?"): there is less to wait for.
+        public var sentenceTimeout: Duration
         /// How long to wait for a first word before giving up with an empty utterance.
         public var noSpeechTimeout: Duration
 
-        public init(silenceTimeout: Duration? = .milliseconds(1600), noSpeechTimeout: Duration = .seconds(8)) {
+        public init(silenceTimeout: Duration? = .milliseconds(1600), sentenceTimeout: Duration = .milliseconds(1000), noSpeechTimeout: Duration = .seconds(8)) {
             self.silenceTimeout = silenceTimeout
+            self.sentenceTimeout = sentenceTimeout
             self.noSpeechTimeout = noSpeechTimeout
         }
     }
@@ -62,7 +65,7 @@ public final class VoiceListener {
         isListening = true
         stopRequested = false
         cutOff = nil
-        silence = SilenceDetector(silenceTimeout: options.silenceTimeout, noSpeechTimeout: options.noSpeechTimeout)
+        silence = SilenceDetector(silenceTimeout: options.silenceTimeout, sentenceTimeout: options.sentenceTimeout, noSpeechTimeout: options.noSpeechTimeout)
         // Whoever reads the stream walked away: stop hearing.
         continuation.onTermination = { [weak self] reason in
             guard case .cancelled = reason else { return }
@@ -131,7 +134,7 @@ public final class VoiceListener {
             for try await text in transcriber.transcribe(heard, hints: hints) where text != latest {
                 guard current == utterance else { return }
                 latest = text
-                silence.transcriptChanged()
+                silence.transcriptChanged(to: text)
                 continuation.yield(.partial(text))
             }
             outcome = cutOff.map { .failed($0) } ?? .final(latest)
@@ -149,12 +152,17 @@ public final class VoiceListener {
 /// the transcript, not the loudness, keeps a noisy street from holding the microphone open.
 struct SilenceDetector {
     let silenceTimeout: Duration?
+    let sentenceTimeout: Duration
     let noSpeechTimeout: Duration
     private var position = Duration.zero
     private var lastChange: Duration?
+    private var endsSentence = false
+    /// The words heard last, without marks.
+    private var words = ""
 
-    init(silenceTimeout: Duration?, noSpeechTimeout: Duration) {
+    init(silenceTimeout: Duration?, sentenceTimeout: Duration? = nil, noSpeechTimeout: Duration) {
         self.silenceTimeout = silenceTimeout
+        self.sentenceTimeout = sentenceTimeout ?? silenceTimeout ?? .zero
         self.noSpeechTimeout = noSpeechTimeout
     }
 
@@ -162,13 +170,18 @@ struct SilenceDetector {
         position += duration
     }
 
-    mutating func transcriptChanged() {
+    mutating func transcriptChanged(to text: String = "") {
+        endsSentence = text.last.map { ".?!".contains($0) } ?? false
+        // The recognizer adds marks and capitals about a second after the words: the person has been silent since those.
+        let heard = text.lowercased().filter { $0.isLetter || $0.isNumber }
+        if lastChange != nil, heard == words, !heard.isEmpty { return }
+        words = heard
         lastChange = position
     }
 
     var isOver: Bool {
         guard let silenceTimeout else { return false }
         guard let lastChange else { return position >= noSpeechTimeout }
-        return position - lastChange >= silenceTimeout
+        return position - lastChange >= (endsSentence ? min(sentenceTimeout, silenceTimeout) : silenceTimeout)
     }
 }

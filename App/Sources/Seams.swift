@@ -68,18 +68,25 @@ public protocol VoiceLink: AnyObject {
     /// Whether listening works in this build (permissions aside).
     var isAvailable: Bool { get }
     var isListening: Bool { get }
+    /// Whether something is being said aloud.
+    var isSpeaking: Bool { get }
     /// One utterance, transcribed; nil when nothing was said. `hints`: words to expect, such as the bots' names;
     /// `heard`: the words so far, each time they change.
     func listen(hints: [String], heard: @escaping @MainActor (String) -> Void) async throws -> String?
     /// Finishes the utterance being heard: `listen` returns what was said.
     func stopListening()
-    /// Speaks a lead's reply (Markdown), after anything still being said.
-    func speak(_ text: String)
+    /// Speaks a lead's reply (Markdown), after anything still being said. While it is being written it is given again as
+    /// it grows, `finished` last: each sentence is said once, as soon as it is whole. A long one ends early, saying where
+    /// the rest is: on the display, else on the phone.
+    func speak(_ text: String, id: String, finished: Bool, onDisplay: Bool)
+    /// Called with each sentence as it starts, and the id of the reply it is from (none for the app's own lines); then
+    /// with neither, once nothing is left to say.
+    var onSpeech: ((_ sentence: String?, _ reply: String?) -> Void)? { get set }
     /// Says a short line of the app's own, as written.
     func say(_ line: String)
     /// Says the last reply again. `false` when there is none.
     func repeatLast() -> Bool
-    /// Stops talking at once.
+    /// Stops talking at once, for good: a reply being said isn't taken up again.
     func hush()
     /// Stops speaking and forgets the last reply: the workspace changed, so "repeat" has nothing to say.
     func forget()
@@ -107,9 +114,11 @@ public final class NoVoice: VoiceLink {
     public init() {}
     public var isAvailable: Bool { false }
     public var isListening: Bool { false }
+    public var isSpeaking: Bool { false }
     public func listen(hints: [String], heard: @escaping @MainActor (String) -> Void) async throws -> String? { nil }
     public func stopListening() {}
-    public func speak(_ text: String) {}
+    public func speak(_ text: String, id: String, finished: Bool, onDisplay: Bool) {}
+    public var onSpeech: ((_ sentence: String?, _ reply: String?) -> Void)?
     public func say(_ line: String) {}
     public func repeatLast() -> Bool { false }
     public func hush() {}

@@ -140,12 +140,14 @@ public struct OutgoingMessage: Identifiable, Equatable, Sendable {
     public var sentAt = Date.now
     /// Why it didn't go: it stays until it is sent again or deleted.
     public var failure: String?
+    /// The chat's newest message as it failed, set whenever it has: it stands after that one, before what came since.
+    public internal(set) var failedAfter: Int?
     /// Written, or cut off, without a connection: it goes by itself when the workspace is back.
     public var waiting = false
     /// The workspace may have it already (it never answered): asked again, under the same id, on the next connection.
     var unanswered = false
-    /// For words from the glasses: the questions open when the person said them, or said yes to them. One asked since
-    /// isn't answered by them. `nil` for what was written on the phone.
+    /// For words from the glasses: the questions and requests open when the person said them, or said yes to them. With
+    /// one come since they don't go by themselves. `nil` for what was written on the phone.
     var answering: Set<String>?
     /// Photos the workspace already took, by the photo's id.
     var uploaded: [String: String] = [:]

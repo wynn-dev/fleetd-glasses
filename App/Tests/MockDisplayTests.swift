@@ -64,7 +64,7 @@ import Testing
         glasses.press(Screens.open(Workshop.storefront))
         try await expect("I finished", "bot-1")
         glasses.press("next")
-        try await expect("2 of", "bot-2")
+        try await expect("less work", "bot-2")
         glasses.press("talk")
         try await expect("shift starts", "listening")
         glasses.press("done")
@@ -77,7 +77,7 @@ import Testing
         try await expect("Send photo?", "confirm-photo")
         glasses.press("cancel")
         voice.said = "option nine"
-        glasses.press("back")
+        glasses.press("home")
         glasses.press(Screens.open(Workshop.inventory))
         glasses.press("talk")
         try await eventually("it listens") { voice.isListening }
@@ -96,6 +96,148 @@ import Testing
         try await expect("ship it", "short-listening")
         glasses.press("done")
         try await expect("Sent", "short-sent")
+        try shop.works("docs")
+        try await expect("Working", "short-working")
+        try shop.writes("r1", in: "docs", "Shipped it. All")
+        try await expect("All", "short-writing")
+        try shop.arrives("r1", in: "docs", "Shipped it. All tests pass.")
+        try shop.works("docs", false)
+        try await expect("Earlier", "short-reply")
+        glasses.press("earlier")
+        try await expect("Newest", "short-earlier")
+        glasses.press("newest")
+        voice.said = ""
+        try await talk(voice)
+        try await expect("Didn't catch that", "short-not-heard")
+        shop.hub.fail("chat_send", "The disk is full.")
+        voice.said = "ship the guide too"
+        try await talk(voice)
+        try await expect("Not sent", "short-not-sent")
+        glasses.press("home")
+        try await expect("Not sent", "home-not-sent")
+        // One that went since leaves it behind: Retry is with its words.
+        glasses.press(Screens.open(Workshop.docs))
+        shop.hub.fail("chat_send", nil)
+        voice.said = "wait for the review first"
+        try await talk(voice)
+        try await expect("1 not sent", "short-one-not-sent")
+        glasses.press("earlier")
+        try await expect("Retry", "short-not-sent-earlier")
+        glasses.press("home")
+        glasses.press(Screens.open(Workshop.storefront))
+        shop.hub.fail("chat_send", "Not connected.", code: "offline")
+        shop.workspace.apply(.phase(.retrying(reason: "Not connected")))
+        voice.said = "go live"
+        try await talk(voice)
+        try await expect("back online", "short-offline")
+    }
+
+    /// The lead waits for a code only the fleetd app takes: what is said waits for a pinch, and so do numbers whatever waits.
+    @Test func besideACodeAskedFor() async throws {
+        let voice = FakeVoice(said: "skip it for now", waits: true)
+        let shop = try await shop(voice, quiet: true, current: Workshop.docs)
+        defer { shop.handsFree.close() }
+        glasses.press(Screens.open(Workshop.docs))
+        try await expect("The setup guide", "short-bot")
+        try shop.asksForCode("c1", in: "docs")
+        try await expect("fleetd app", "code-asked")
+        try await talk(voice)
+        try await expect("skip it for now", "code-confirm-short")
+        glasses.press("cancel")
+        voice.said = "what is this code for, and can you carry on with the rest of the guide while I look for my phone, which I left somewhere in the kitchen this morning"
+        try await talk(voice)
+        try await expect("what is this code for", "code-confirm-long")
+        glasses.press("cancel")
+        voice.said = "take a picture and ask whether this is the right label"
+        try await talk(voice)
+        try await expect("Send photo?", "code-confirm-photo")
+        glasses.press("cancel")
+        try shop.asksForCode("c1", in: "docs", isOpen: false)
+        voice.said = "run it with 3 workers"
+        try await talk(voice)
+        try await expect("run it with 3 workers", "numbers-confirm")
+    }
+
+    /// Says what the voice has to say, to the bot on the display.
+    private func talk(_ voice: FakeVoice) async throws {
+        try await eventually("Talk is there") { glasses.shown?.pressable.contains("talk") == true }
+        glasses.press("talk")
+        try await eventually("it listens") { voice.isListening }
+        glasses.press("done")
+    }
+
+    /// A conversation of long words, a long reply written in Markdown, long names and a long history.
+    @Test func aLongConversation() async throws {
+        let voice = FakeVoice(said: "how did the restock go last night, and is there anything left that I should look at before the regional call this morning", waits: true)
+        let older: [(mine: Bool, text: String)] = [
+            (true, "Did the import finish?"), (false, "It did, at 02:14. Every file but one came through."),
+            (true, "Which one?"), (false, "The north's price list. Their export stopped halfway, so I asked for a new one and it's in now."),
+            (true, "Good. Run the restock tonight for all five regions, three at a time, and keep the two in the north for last"), (false, "On it. I'll start at midnight."),
+        ]
+        await glasses.connect()
+        let shop = try Workshop(glasses: glasses, voice: voice, quiet: true, current: Workshop.docs, older: older)
+        defer { shop.handsFree.close() }
+        glasses.press(Screens.open(Workshop.docs))
+        try await eventually("its chat was read") { shop.workspace.chats[Workshop.docs]?.waitingRead == true }
+        glasses.press("talk")
+        try await expect("this morning", "long-listening")
+        glasses.press("done")
+        try await expect("Sent", "long-sent")
+        try shop.works("docs")
+        try await expect("Working", "long-working")
+        let start = "## Restock\nAll five regions ran. Four are done and the **north** is short.\n\n1. Coast: 1,240 items\n2. Hills: 890"
+        try shop.writes("r1", in: "docs", start)
+        try await expect("short.", "long-writing")
+        let chart = "```fleetd-block\n{\"v\":1,\"kind\":\"chart\",\"chart\":\"bar\",\"title\":\"Items by region\",\"x\":[\"Coast\",\"Hills\"],\"series\":[{\"name\":\"Items\",\"values\":[1240,890]}]}\n```"
+        let reply = start + " items\n3. Islands: 412 items\n\n\(chart)\n\nThe north ran out of pallets, so 38 shelves wait. Look at `north_orders.csv` before the call:\n\n```sh\npython3 check.py --region north\npython3 order.py --rush\n```\n\nSupplier details are at https://www.example.com/suppliers/north/2026/december?view=all."
+        try shop.writes("r1", in: "docs", reply)
+        voice.says("Look at north_orders.csv before the call.", of: "r1")
+        try await expect("before the call", "long-reply")
+        try shop.arrives("r1", in: "docs", reply)
+        try shop.works("docs", false)
+        voice.says("Supplier details are at example.com.", of: "r1")
+        voice.says(nil, of: "r1")
+        try await expect("example.com", "long-reply-end")
+        voice.said = "order the pallets"
+        try await talk(voice)
+        try await expect("order the pallets", "long-next")
+        await shop.handsFree.heard("tell storefront to go live after the call")
+        try shop.arrives("r2", in: "docs", "The pallets are here.")
+        try await expect("docs replied", "long-other-bot")
+        glasses.press("home")
+        try await expect("New", "home-news")
+        glasses.press(Screens.open(Workshop.docs))
+        try await expect("pallets are here", "long-newest")
+        for page in 1...4 {
+            let before = glasses.shown
+            glasses.press("earlier")
+            try await eventually("an earlier page shows") { glasses.shown?.thread?.status != "Loading" && glasses.shown?.thread != before?.thread }
+            try await expect("Newest", "long-earlier-\(page)")
+        }
+        glasses.press("newest")
+        voice.breaks = .interrupted
+        voice.said = "yes, but keep the two warehouses in the north for last and"
+        try await talk(voice)
+        try await expect("Not done", "long-cut-off")
+        glasses.press("home")
+        glasses.press(Screens.open(Workshop.docs))
+        shop.hub.fail("chat_send", Workshop.failure)
+        voice.said = "order more pallets for the north and tell me when they ship"
+        try await talk(voice)
+        try await expect("Not sent", "long-not-sent")
+    }
+
+    /// A long name beside a status, with nothing said yet.
+    @Test func aLongName() async throws {
+        let shop = try await shop(FakeVoice(said: "hello", waits: true), quiet: true, current: Workshop.support)
+        defer { shop.handsFree.close() }
+        glasses.press(Screens.open(Workshop.support))
+        try await expect("No messages yet", "name-empty")
+        await shop.handsFree.heard("tell storefront to go live")
+        glasses.press("home")
+        glasses.press(Screens.open(Workshop.support))
+        try shop.arrives("f2", in: "storefront", "It's live.")
+        try await expect("storefront replied", "name-other-bot")
     }
 
     /// What is too long for a screen, and a question with no options.
@@ -111,7 +253,7 @@ import Testing
         try await expect("docs", "home-written")
         glasses.press(Screens.open(Workshop.docs))
         try await expect("release note", "written")
-        glasses.press("back")
+        glasses.press("home")
         glasses.press(Screens.open(Workshop.support))
         glasses.press("command")
         try await expect("python3", "script")

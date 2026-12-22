@@ -2,6 +2,7 @@ import FleetdKit
 import Foundation
 import GlassesKit
 import Testing
+import VoiceKit
 @testable import FleetdGlasses
 
 private final class Marker {}
@@ -24,7 +25,7 @@ final class FakeHub: HubCalling, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [(tool: String, input: JSONValue)] = []
     private var answers: [String: [JSONValue]] = [:]
-    private var failures: [String: String] = [:]
+    private var failures: [String: HubError] = [:]
     /// Answers what no answer was queued for.
     private let otherwise: (@Sendable (String, JSONValue) -> Any?)?
 
@@ -35,9 +36,9 @@ final class FakeHub: HubCalling, @unchecked Sendable {
         lock.withLock { answers[tool, default: []].append(value) }
     }
 
-    /// From now on the hub refuses this call, saying why.
-    func fail(_ tool: String, _ why: String) {
-        lock.withLock { failures[tool] = why }
+    /// From now on the hub refuses this call, saying why; `nil` and it answers again.
+    func fail(_ tool: String, _ why: String?, code: String = "failed") {
+        lock.withLock { failures[tool] = why.map { HubError(code: code, message: $0) } }
     }
 
     func calls(_ tool: String) -> [JSONValue] {
@@ -47,7 +48,7 @@ final class FakeHub: HubCalling, @unchecked Sendable {
     func call(_ tool: String, _ input: JSONValue, timeout: Duration) async -> Result<JSONValue, HubError> {
         lock.withLock {
             recorded.append((tool, input))
-            if let why = failures[tool] { return .failure(HubError(code: "failed", message: why)) }
+            if let why = failures[tool] { return .failure(why) }
             guard var queue = answers[tool], !queue.isEmpty else {
                 if let answer = otherwise?(tool, input), let data = try? JSONSerialization.data(withJSONObject: answer), let value = try? JSONDecoder().decode(JSONValue.self, from: data) {
                     return .success(value)
@@ -84,6 +85,15 @@ final class FakeHub: HubCalling, @unchecked Sendable {
     func handle(_ url: URL) async -> Bool { false }
 }
 
+extension GlassesScreen {
+    /// A conversation as it reads on the display: "You: ship it", "Working".
+    var said: [String] {
+        (thread?.bubbles ?? []).flatMap { bubble in
+            bubble.paragraphs.map { (bubble.from == .you ? "You: " : "") + ([$0.mark].compactMap { $0 } + $0.lines).joined(separator: " ") }
+        }
+    }
+}
+
 /// Hears `said`, once: at once, or word by word until the person is done.
 @MainActor final class FakeVoice: VoiceLink {
     var said: String
@@ -96,21 +106,44 @@ final class FakeHub: HubCalling, @unchecked Sendable {
     }
     var isAvailable: Bool { true }
     var isListening: Bool { done != nil }
+    /// Why it can't hear, once.
+    var breaks: VoiceError?
     func listen(hints: [String], heard: @escaping @MainActor (String) -> Void) async throws -> String? {
         if waits {
             for end in said.indices where said[end] == " " { heard(String(said[..<end])) }
         }
         heard(said)
         if waits { await withCheckedContinuation { done = $0 } }
-        return said
+        if let error = breaks {
+            breaks = nil
+            throw error
+        }
+        return said.isEmpty ? nil : said
     }
     func stopListening() {
         done?.resume()
         done = nil
     }
-    func speak(_ text: String) { spoken.append(text) }
+    /// Each reply as it was last given to say, and whether it was whole.
+    private(set) var replies: [String: (text: String, finished: Bool)] = [:]
+    private(set) var hushes = 0
+    /// Set by a test that speaks for it, with `onSpeech`.
+    var isSpeaking = false
+    var onSpeech: ((_ sentence: String?, _ reply: String?) -> Void)?
+    func speak(_ text: String, id: String, finished: Bool, onDisplay: Bool) {
+        if replies[id] == nil { spoken.append(text) }
+        replies[id] = (text, finished)
+    }
     func say(_ line: String) { spoken.append(line) }
     func repeatLast() -> Bool { false }
-    func hush() {}
+    func hush() {
+        hushes += 1
+        isSpeaking = false
+    }
+    /// Says this sentence of a reply now; `nil` once it has said everything.
+    func says(_ sentence: String?, of reply: String) {
+        isSpeaking = sentence != nil
+        onSpeech?(sentence, sentence == nil ? nil : reply)
+    }
     func forget() {}
 }

@@ -63,11 +63,16 @@ import Testing
         let bot = try #require(workspace.bot(inventory))
         if row.replyShown {
             let reply = try #require(workspace.chats[inventory]?.messages.first { $0.messageId == "m3" })
+            voice.isSpeaking = true
             handsFree.announce(reply, from: bot)
         }
         handsFree.entered(inventory)
         if row.waits == .question {
-            #expect(glasses.shown?.text.first == (row.replyShown ? "Here is the chart." : "How big should the dev block be?"), "\(row.name)")
+            if row.replyShown {
+                #expect(glasses.shown?.said.contains("Here is the chart.") == true, "\(row.name)")
+            } else {
+                #expect(glasses.shown?.text.first == "How big should the dev block be?", "\(row.name)")
+            }
         }
 
         handsFree.talk()
