@@ -17,7 +17,7 @@ struct MessageBubble: View {
     var body: some View {
         switch bubble {
         case .words(let words, _):
-            WordsBubble(words: words, mine: mine, streaming: !message.isFinal)
+            Inset(mine ? 0 : 32) { WordsBubble(words: words, mine: mine) }
         case .ask(let question, let options, let part, let dismissed):
             AskRecord(question: question, options: options, waitingOn: open["\(message.messageId)#\(part)"], dismissed: dismissed, answer: answers["\(message.messageId)#\(part)"])
         case .image(let attachmentId):
@@ -41,20 +41,15 @@ struct MessageBubble: View {
 struct WordsBubble: View {
     let words: String
     let mine: Bool
-    var streaming = false
 
     var body: some View {
         Text(Markdown.inline(words))
             .font(.body)
             .foregroundStyle(mine ? Theme.onMine : Theme.label)
             .tint(mine ? Theme.onMine : Color(light: 0x1D5FD3, dark: 0x74A6FF))
-            .textSelection(.enabled)
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .background(mine ? Theme.mine : Theme.bubble, in: .rect(cornerRadius: 20, style: .continuous))
-            .padding(mine ? .leading : .trailing, mine ? 56 : 32)
-            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-            .opacity(streaming ? 0.85 : 1)
     }
 }
 
@@ -71,6 +66,13 @@ private struct RemoteImage: View {
     let attachmentId: String
     @State private var image: UIImage?
     @State private var failed = false
+
+    init(workspace: Workspace, ref: ProjectRef, attachmentId: String) {
+        self.workspace = workspace
+        self.ref = ref
+        self.attachmentId = attachmentId
+        _image = State(initialValue: workspace.heldImage(attachmentId).flatMap(UIImage.init(data:)))
+    }
 
     var body: some View {
         Group {
@@ -93,7 +95,8 @@ private struct RemoteImage: View {
         .frame(maxWidth: 240, maxHeight: 320)
         .clipShape(.rect(cornerRadius: 18, style: .continuous))
         .task(id: attachmentId) {
-            if let data = await workspace.image(attachmentId, in: ref, maxSide: 720), let image = UIImage(data: data) {
+            guard image == nil else { return }
+            if let data = await workspace.image(attachmentId, in: ref), let image = UIImage(data: data) {
                 self.image = image
             } else {
                 failed = true

@@ -24,7 +24,7 @@ struct FleetdGlassesApp: App {
                     if model.glasses.isSimulated || GlassesLayer.wasSetUp { await model.glasses.connect() }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { model.wake() }
+                    if phase == .active { model.wake() } else if phase == .background { model.rest() }
                 }
         }
     }
@@ -49,5 +49,6 @@ struct RootView: View {
         }
         .tint(Theme.accent)
         .animation(.smooth, value: model.workspace == nil)
+        .task(id: model.workspace?.phase == .live) { await model.watchLink() }
     }
 }

@@ -13,14 +13,19 @@ struct AskTray: View {
     let busy: Bool
     let answer: (OpenAsk, String) -> Void
     let dismiss: (OpenAsk) -> Void
+    @State private var seen = false
 
     var body: some View {
         Group {
             if compact { folded } else { whole }
         }
-        .background(Theme.cell, in: .rect(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Theme.separator, lineWidth: 1))
-        .shadow(color: .black.opacity(0.08), radius: 18, y: 6)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous))
+        // It may come under a finger on its way to a message: a tap counts once it has been there to see.
+        .allowsHitTesting(seen)
+        .task {
+            try? await Task.sleep(for: .milliseconds(500))
+            seen = true
+        }
     }
 
     private var folded: some View {
@@ -53,7 +58,7 @@ struct AskTray: View {
                 Text(isApproval ? "Approval" : "Question")
                     .foregroundStyle(Theme.secondary)
                 if more > 0 {
-                    Text("· \(more) more")
+                    Text("\(more) more")
                         .foregroundStyle(Theme.tertiary)
                 }
                 Spacer()
@@ -199,7 +204,7 @@ struct AskRecord: View {
         state = waitingOn.map { "Waiting on \($0)" } ?? (dismissed ? "Put away" : answer.map { "Answered: \($0)" } ?? "Answered")
         self.open = open
         title = question
-        detail = open || answer == nil ? options.joined(separator: "  ·  ") : nil
+        detail = open || answer == nil ? options.joined(separator: "\n") : nil
         mono = false
     }
 
@@ -232,7 +237,7 @@ struct AskRecord: View {
                 Text(detail)
                     .font(mono ? .caption.monospaced() : .caption)
                     .foregroundStyle(Theme.tertiary)
-                    .lineLimit(2)
+                    .lineLimit(4)
             }
         }
         .padding(.horizontal, 14)
