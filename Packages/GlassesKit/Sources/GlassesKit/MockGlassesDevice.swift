@@ -32,6 +32,15 @@ public final class MockGlassesDevice: MetaGlassesDevice {
         glasses?.services.display.createPreviewView()
     }
 
+    /// What the mock display was last sent, as Meta's test server tells it: the components the display draws, as JSON.
+    public func content() async throws -> Data {
+        let port = try await MockDeviceKit.shared.startTestServer()
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/display-preview/content")!)
+        let content = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let payload = (content?["payload"] as? String).flatMap({ Data(base64Encoded: $0) }) else { throw URLError(.cannotParseResponse) }
+        return payload
+    }
+
     /// A Neural Band gesture on the mock glasses, delivered through the SDK's input stream as real ones are.
     public func neuralBand(_ gesture: GlassesGesture) {
         guard let input = glasses?.services.input else { return }

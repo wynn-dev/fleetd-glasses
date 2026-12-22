@@ -1,4 +1,5 @@
 import Foundation
+import GlassesKit
 import Observation
 
 // Where the glasses and the voice plug in. The app talks only to these two protocols: GlassesLayer and VoiceLayer
@@ -25,31 +26,13 @@ public enum GlassesStatus: Equatable, Sendable {
     }
 }
 
-/// What the glasses' display shows: a reply, an ask, a confirmation, glanceable.
-public struct GlassesCard: Equatable, Sendable {
-    /// The bot it comes from, or what it is ("Listening").
-    public let title: String
-    public let body: String
-    /// Buttons, picked with the Neural Band: an ask's answers, or Confirm and Cancel.
-    public let options: [String]
-    /// A thumbnail, as JPEG: the photo about to be sent.
-    public let image: Data?
-
-    public init(title: String, body: String, options: [String] = [], image: Data? = nil) {
-        self.title = title
-        self.body = body
-        self.options = options
-        self.image = image
-    }
-}
-
 /// What the person did on the glasses or the Neural Band.
 public enum GlassesInput: Equatable, Sendable {
-    /// Picked a button of the card shown, by its index.
-    case option(Int)
-    /// A pinch, or a tap on the touchpad, with nothing on the display to pick.
+    /// A pinch on a button or a row of the display, and the screen it was on.
+    case press(String, screen: String)
+    /// A pinch, or a tap on the touchpad, on glasses without a display.
     case select
-    /// Back, or a swipe away.
+    /// Back, on glasses without a display.
     case back
     /// The glasses' own button: push-to-talk.
     case action
@@ -59,18 +42,20 @@ public enum GlassesInput: Equatable, Sendable {
 @MainActor
 public protocol GlassesLink: AnyObject {
     var status: GlassesStatus { get }
-    /// The card on the display now, as sent to it: the phone's preview draws the same.
-    var shown: GlassesCard? { get }
+    /// The screen on the display now, as sent to it: the phone's preview draws the same.
+    var shown: GlassesScreen? { get }
     /// Glasses made up by Meta's mock device kit, not real ones.
     var isSimulated: Bool { get }
-    /// Whether the connected glasses have a display that took a card: camera-and-audio glasses don't.
+    /// Whether the connected glasses have a display: camera-and-audio glasses don't.
     var hasDisplay: Bool { get }
     /// Called on each thing the person does on the glasses.
     var onInput: ((GlassesInput) -> Void)? { get set }
     /// Connects to the paired glasses, registering with Meta AI first when needed.
     func connect() async
-    /// Shows a card on the display, where the glasses have one, replacing the one before.
-    func show(_ card: GlassesCard)
+    /// Shows a screen on the display, where the glasses have one, replacing the one before.
+    func show(_ screen: GlassesScreen)
+    /// Brings back a display the wearer closed.
+    func reopen()
     /// A photo from the glasses' camera, as JPEG; nil when none was taken.
     func capturePhoto() async throws -> Data?
     /// Meta AI's way back into the app after registering. `true` when the URL was the glasses'.
@@ -105,12 +90,13 @@ public protocol VoiceLink: AnyObject {
 public final class NoGlasses: GlassesLink {
     public init() {}
     public var status: GlassesStatus { .unavailable }
-    public var shown: GlassesCard? { nil }
+    public var shown: GlassesScreen? { nil }
     public var isSimulated: Bool { false }
     public var hasDisplay: Bool { false }
     public var onInput: ((GlassesInput) -> Void)?
     public func connect() async {}
-    public func show(_ card: GlassesCard) {}
+    public func show(_ screen: GlassesScreen) {}
+    public func reopen() {}
     public func capturePhoto() async throws -> Data? { nil }
     public func handle(_ url: URL) async -> Bool { false }
 }

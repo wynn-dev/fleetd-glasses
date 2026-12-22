@@ -82,8 +82,16 @@ public struct ChatLog: Equatable, Sendable {
 
     /// The asks open in it, oldest first, however far back: some may be a teammate's (`OpenAsk.isFor`).
     public var openAsks: [OpenAsk] {
+        OpenAsks.find(in: known)
+    }
+
+    /// The questions in it still to answer in words, oldest first.
+    public var questionsInWords: [ChatMessage] { OpenAsks.inWords(known) }
+
+    /// The loaded messages, and what waits behind them.
+    public var known: [ChatMessage] {
         let loaded = Set(messages.map(\.messageId))
-        return OpenAsks.find(in: messages + waiting.filter { !loaded.contains($0.messageId) })
+        return waiting.filter { !loaded.contains($0.messageId) } + messages
     }
 
     /// Why the lead doesn't have the newest message yet, with the fix: only while that newest message is the person's
@@ -315,16 +323,10 @@ public final class Workspace {
         }
     }
 
-    /// The asks open in a bot's chat now, read from the hub whether its chat is open or not, and without opening it:
-    /// what was answered or dismissed meanwhile isn't among them. `nil` when the hub can't be read.
-    public func readOpenAsks(_ ref: ProjectRef) async -> [OpenAsk]? {
-        guard let waiting = await readWaiting(ref) else { return nil }
-        return OpenAsks.find(in: waiting)
-    }
-
-    /// Every message that waits on a person (`chat_history` with `waiting`), oldest first: page after page back
-    /// while the hub has more, so a card of this person's lies behind a teammate's many. Nil when a page fails.
-    private func readWaiting(_ ref: ProjectRef) async -> [ChatMessage]? {
+    /// Every message that waits on a person now (`chat_history` with `waiting`), oldest first, read from the hub whether
+    /// its chat is open or not, and without opening it: page after page back while the hub has more, as a card of this
+    /// person's may lie behind a teammate's many. `nil` when a page fails.
+    public func readWaiting(_ ref: ProjectRef) async -> [ChatMessage]? {
         var all: [ChatMessage] = []
         var before: Int?
         for _ in 0..<20 {

@@ -1,18 +1,19 @@
 import FleetdKit
 import Foundation
+import GlassesKit
 import Observation
 import VoiceKit
 
 /// The hands-free loop, glasses first: the person talks (a Neural Band pinch or the glasses' button, the phone's mic,
 /// a headset's button), the words become an intent, and the intent acts on the current or named bot. Leads' replies
-/// and asks come back spoken and on the display.
+/// and asks come back spoken and on the display, where the wearer can also open the bots and read (`Screens`).
 ///
 /// Plain messages go at once. Anything that answers an ask, and any photo, waits for one confirmation on the glasses
-/// (a pinch) or the phone first, so a word the recognizer got wrong can't approve a deploy or send a picture.
+/// (a pinch) or the phone first, so a word the recognizer got wrong can't approve a deploy or send a picture. A pinch
+/// says which screen it was on, and does nothing once the display has moved on to another.
 ///
-/// What waits on the person is never kept: the display's ask is worked out afresh from the workspace's live state
-/// (`WaitingOnMe`) whenever the person is free and whenever that state changes, and a pinch or a spoken answer acts on
-/// that same view.
+/// What waits on the person is never kept: it is worked out afresh from the workspace's live state (`WaitingOnMe`)
+/// whenever the person is free and whenever that state changes, and so is the screen shown (`render`).
 ///
 /// One per paired workspace: everything heard, waiting or shown belongs to it. Pairing another or unpairing closes it
 /// and starts a new one; whatever of a closed one finishes later (a photo, a send, a transcript) drops itself.
@@ -51,6 +52,48 @@ final class HandsFree {
         var isEmpty: Bool { questions.isEmpty && !unknown }
     }
 
+    /// Something being done or just done, on the display for a moment: "Sent" with the words.
+    struct Moment: Equatable {
+        let id = UUID()
+        let bot: String?
+        let heading: String
+        let words: String
+        var working = false
+        var failed = false
+    }
+
+    /// Where the display is under whatever holds it for now (listening, a confirmation, a moment).
+    private enum Place: Equatable {
+        case home
+        /// A bot's reply: the one being read, or its latest.
+        case bot(ProjectRef, reply: String?, page: Int)
+        case ask(OpenAsk, page: Int)
+        /// The exact command of an approval.
+        case command(OpenAsk, page: Int)
+
+        var ask: OpenAsk? {
+            switch self {
+            case .ask(let ask, _), .command(let ask, _): ask
+            case .home, .bot: nil
+            }
+        }
+
+        var bot: ProjectRef? {
+            if case .bot(let ref, _, _) = self { return ref }
+            return ask?.project
+        }
+    }
+
+    /// What may take the display from the place it is at.
+    private enum Yields {
+        /// Whatever waits on the person.
+        case toAny
+        /// An ask they haven't heard of: they opened this place themselves.
+        case toNew
+        /// Nothing: a reply being read, or the wearer moving about.
+        case toNothing
+    }
+
     /// What the person is saying now: the words so far, while listening.
     private(set) var listening = false
     private(set) var partial = ""
@@ -63,9 +106,26 @@ final class HandsFree {
     @ObservationIgnored private unowned let model: AppModel
     @ObservationIgnored private var listener: Task<Void, Never>?
     @ObservationIgnored private var outcomeClear: Task<Void, Never>?
-    /// The card of what waits that the loop last put on the display (an ask, or a bot being checked): it changes only
-    /// when what waits does.
-    @ObservationIgnored private var waitingCard: GlassesCard?
+    @ObservationIgnored private var place = Place.home
+    @ObservationIgnored private var yields = Yields.toAny
+    @ObservationIgnored private var stay: Task<Void, Never>?
+    /// The wearer pressed something a moment ago: replies wait too.
+    @ObservationIgnored private var browsing = false
+    /// A bot opened while its asks aren't known yet: the first of them shows once they are.
+    @ObservationIgnored private var opening: ProjectRef?
+    /// The asks the wearer went back from, or answered: they show again only when opened.
+    @ObservationIgnored private var setAside: Set<String> = []
+    @ObservationIgnored private var moment: Moment?
+    @ObservationIgnored private var momentEnd: Task<Void, Never>?
+    @ObservationIgnored private var momentPage = 0
+    /// The confirmation's page, and its command's while that is being read.
+    @ObservationIgnored private var confirmPage = 0
+    @ObservationIgnored private var confirmCommand: Int?
+    /// The last time the display was sent a screen, and the update waiting for its turn.
+    @ObservationIgnored private var sentAt = ContinuousClock.now
+    @ObservationIgnored private var update: Task<Void, Never>?
+    /// The bot on the display as the wearer began to talk: who the words are for, when they name no one.
+    @ObservationIgnored private var addressee: ProjectRef?
     /// The asks already said aloud this session: each is said once.
     @ObservationIgnored private var announced: Set<String> = []
     /// Bots' asks read from the hub, each at the chat state it was read at, and the reads on their way.
@@ -74,11 +134,8 @@ final class HandsFree {
     /// The replies in the chat on screen that came while the person was busy, in order: said once they're free, if
     /// still there.
     @ObservationIgnored private var unheard: [(ref: ProjectRef, messageId: String)] = []
-    /// A reply just said keeps the display a while before what waits takes it: the reply, and the wait.
-    @ObservationIgnored private var reply: GlassesCard?
-    @ObservationIgnored private var replyHold: Task<Void, Never>?
-    /// The ask first in what waits as the person began to talk: a spoken answer is for it, not for one that took its
-    /// place meanwhile.
+    /// The ask on the display as the person began to talk, else the first in what waits: a spoken answer is for it, not
+    /// for one that took its place meanwhile.
     @ObservationIgnored private var heardFor: OpenAsk?
     @ObservationIgnored private var wasLive = false
     /// False once the workspace changed: this loop's late results are dropped.
@@ -93,6 +150,7 @@ final class HandsFree {
         model.glasses.onInput = { [weak self] input in self?.input(input) }
         wasLive = workspace?.phase == .live
         watch()
+        refresh()
     }
 
     /// The workspace changed: nothing heard, shown or waiting goes on, and the old one's last reply is forgotten.
@@ -104,19 +162,15 @@ final class HandsFree {
         listener = nil
         partial = ""
         pending = nil
-        waitingCard = nil
         announced = []
         reads = [:]
         reading = []
         unheard = []
-        reply = nil
-        replyHold?.cancel()
-        replyHold = nil
+        for task in [stay, momentEnd, update] { task?.cancel() }
         heardFor = nil
         outcomeClear?.cancel()
         outcome = nil
         voice.forget()
-        glasses.show(GlassesCard(title: "fleetd", body: "Pinch to talk"))
     }
 
     private var glasses: GlassesLink { model.glasses }
@@ -141,11 +195,10 @@ final class HandsFree {
                 let said = try await voice.listen(hints: bots.map(\.title)) { words in self.hearing(words) }
                 guard !Task.isCancelled, live else { return }
                 end()
-                if let said { await heard(said) } else { restoreDisplay() }
+                if let said { await heard(said) }
             } catch {
                 guard !Task.isCancelled, live else { return }
                 end()
-                restoreDisplay()
                 report(error.localizedDescription, speak: true)
             }
             refresh()
@@ -158,7 +211,7 @@ final class HandsFree {
         listener?.cancel()
         voice.stopListening()
         end()
-        restoreDisplay()
+        refresh()
     }
 
     /// Plays an utterance as if it were heard, word by word: the simulator has no microphone to speak into.
@@ -186,18 +239,22 @@ final class HandsFree {
     }
 
     private func begin() {
-        // The ask waiting now, whatever the display shows (a reply held there, say): the phone shows it, and an answer
-        // still waits for a confirmation that names it, so "Option two" never goes to the lead as a plain message.
-        heardFor = currentAsk
+        // The ask waiting now, though a reply may hold the display: the phone shows it, and an answer still waits for a
+        // confirmation that names it, so "Option two" never goes to the lead as a plain message.
+        let onDisplay = glasses.hasDisplay && glasses.status.isConnected ? place : .home
+        heardFor = onDisplay.ask ?? currentAsk
+        addressee = onDisplay.bot
         listening = true
         partial = ""
         outcome = nil
-        glasses.show(GlassesCard(title: "Listening", body: "…"))
+        clearMoment()
+        release()
+        render()
     }
 
     private func hearing(_ words: String) {
         partial = words
-        glasses.show(GlassesCard(title: "Listening", body: words))
+        render()
     }
 
     private func end() {
@@ -224,16 +281,18 @@ final class HandsFree {
                 cancelPending(quietly: true)
             }
         }
+        let addressee = addressee
+        self.addressee = nil
         // The ask the person saw as they began, as it is now: `nil` once it no longer waits (or isn't known to).
         let bound = heardFor
         heardFor = nil
         let now = waiting
         let ask = bound.flatMap { bound in now.asks.first { $0.id == bound.id } }
         let context = VoiceContext(bots: bots.map(\.title), pendingAsk: bound.map(Self.pending))
-        guard let intent = CommandParser.parse(said, context: context) else { return restoreDisplay() }
+        guard let intent = CommandParser.parse(said, context: context) else { return }
         switch intent {
         case .send(let text, let name):
-            guard let bot = target(named: name) else { return }
+            guard let bot = target(named: name, addressee) else { return }
             model.go(to: bot.ref)
             // Any message to a lead answers the question it has waiting: so it needs a yes, like any other answer, and
             // an option misheard or said loosely ("run one") can't close the question by accident.
@@ -242,24 +301,14 @@ final class HandsFree {
                 return requestConfirmation(messageConfirmation(text, to: bot.ref, bot: bot.title, answering: answering))
             }
             // A reply quicker than the send's own result comes after "Sent", not under it.
-            busy = true
-            let failed = await workspace.send(text, to: bot.ref)
-            busy = false
-            guard live else { return }
-            if let failed {
-                report(failed, speak: true)
-            } else {
-                note("Sent to \(bot.title)")
-                glasses.show(GlassesCard(title: bot.title, body: "Sent: \(text)"))
-            }
+            await send(text, to: bot.ref, named: bot.title)
         case .switchBot(let name):
-            guard let bot = target(named: name) else { return }
-            model.go(to: bot.ref)
+            guard let bot = target(named: name, addressee) else { return }
             note("Talking to \(bot.title)")
             voice.say("Talking to \(bot.title).")
-            restoreDisplay()
+            open(bot.ref)
         case .answer(let answer):
-            guard let bound else { return restoreDisplay() }
+            guard let bound else { return }
             guard let ask else {
                 let why = now.checking.contains(bound.project) ? "Still checking that one: try again in a moment." : "That was already answered."
                 return report(why, speak: true)
@@ -268,32 +317,54 @@ final class HandsFree {
         case .noSuchOption(let number):
             report("There is no option \(number).", speak: true)
         case .snapshot(let caption, let name):
-            guard let bot = target(named: name) else { return }
+            guard let bot = target(named: name, addressee) else { return }
             await snapshot(caption: caption, for: bot)
         case .repeatLast:
-            if voice.repeatLast() { restoreDisplay() } else { report("Nothing to repeat yet.", speak: true) }
+            if !voice.repeatLast() { report("Nothing to repeat yet.", speak: true) }
         case .status:
             let line = Self.status(of: bots)
             note(line)
             voice.say(line)
-            glasses.show(GlassesCard(title: "Status", body: line))
+            place = .home
+            hold(.seconds(8), then: .toAny)
         case .cancel:
             voice.hush()
-            restoreDisplay()
         }
     }
 
-    /// The bot a command is for: the one named, else the chat on screen. Says why when there is none.
-    private func target(named name: String?) -> Bot? {
+    /// Sends words that answer nothing, or that the person said yes to.
+    @discardableResult
+    private func send(_ text: String, to ref: ProjectRef, named bot: String) async -> Bool {
+        guard let workspace else { return false }
+        busy = true
+        show(Moment(bot: bot, heading: "Sending", words: text, working: true))
+        let failed = await workspace.send(text, to: ref)
+        busy = false
+        guard live else { return false }
+        if let failed {
+            report(failed, speak: true, on: bot)
+            return false
+        }
+        note("Sent to \(bot)")
+        done("Sent", text, to: bot)
+        return true
+    }
+
+    /// The bot a command is for: the one named, else the one on the display they spoke at, else the chat on screen.
+    /// Says why when there is none.
+    private func target(named name: String?, _ addressee: ProjectRef?) -> Bot? {
         if let name {
             if let bot = bots.first(where: { $0.title == name }) { return bot }
             report("There's no bot called \(name).", speak: true)
             return nil
         }
-        if let current { return current }
-        if bots.count == 1 { return bots[0] }
+        if let bot = unnamed(addressee) { return bot }
         report("Say who it's for: “tell inventory …”", speak: true)
         return nil
+    }
+
+    private func unnamed(_ addressee: ProjectRef?) -> Bot? {
+        addressee.flatMap { workspace?.bot($0) } ?? current ?? (bots.count == 1 ? bots[0] : nil)
     }
 
     // MARK: - Asks
@@ -303,7 +374,7 @@ final class HandsFree {
         WaitingOnMe.derive(bots: bots, chats: workspace?.chats ?? [:], reads: reads, revisions: workspace?.revisions ?? [:], me: workspace?.me, watched: model.activeBot)
     }
 
-    /// The ask the person answers by voice: the one first in what waits, which the display shows.
+    /// The ask the person answers by voice when the display shows none.
     private var currentAsk: OpenAsk? { waiting.top }
 
     private static func pending(_ ask: OpenAsk) -> PendingAsk {
@@ -319,7 +390,8 @@ final class HandsFree {
             return true
         }
         let unknown = now.checking.contains(ref)
-        return Answered(questions: Set(questions.map(\.id)), unknown: unknown, revision: unknown ? workspace?.revisions[ref, default: 0] : nil)
+        let inWords = now.inWords.filter { $0.projectRef == ref }
+        return Answered(questions: Set(questions.map(\.id) + inWords.map(\.id)), unknown: unknown, revision: unknown ? workspace?.revisions[ref, default: 0] : nil)
     }
 
     private func messageConfirmation(_ text: String, to ref: ProjectRef, bot: String, answering: Answered) -> Confirmation {
@@ -348,23 +420,6 @@ final class HandsFree {
         }
     }
 
-    /// An ask on the display, its answers as buttons, with how many more wait after it.
-    static func card(for ask: OpenAsk, from bot: Bot, more: Int = 0) -> GlassesCard {
-        let more = more > 0 ? " · +\(more) more" : ""
-        switch ask.kind {
-        case .question(let options):
-            return GlassesCard(title: bot.title + more, body: ask.question, options: options)
-        case .approval(let approval):
-            let what = [approval.title, approval.command].compactMap { $0 }.joined(separator: "\n")
-            return GlassesCard(title: "\(bot.title) · approval\(more)", body: what, options: approval.approvableHere ? ["Approve", "Deny"] : ["Deny"])
-        }
-    }
-
-    /// A bot waits on the person but its asks can't be read yet (loading, or offline): nothing to press until they are.
-    static func checking(_ bot: Bot) -> GlassesCard {
-        GlassesCard(title: bot.title, body: "Checking what waits on you…")
-    }
-
     static func spoken(_ ask: OpenAsk, from bot: Bot) -> String {
         switch ask.kind {
         case .question(let options):
@@ -387,7 +442,7 @@ final class HandsFree {
             return report("Connect your glasses to take a picture.", speak: true)
         }
         busy = true
-        glasses.show(GlassesCard(title: "Camera", body: "Taking a picture…"))
+        show(Moment(bot: bot.title, heading: "Taking a photo", words: caption ?? "", working: true))
         let photo: Data?
         do {
             photo = try await glasses.capturePhoto()
@@ -395,11 +450,10 @@ final class HandsFree {
         } catch {
             busy = false
             guard live else { return }
-            restoreDisplay()
-            return report(error.localizedDescription, speak: true)
+            return report(error.localizedDescription, speak: true, on: bot.title)
         }
         guard live else { return }
-        guard let photo else { return restoreDisplay() }
+        guard let photo else { return clearMoment() }
         requestConfirmation(Confirmation(question: "Send to \(bot.title)?", detail: caption ?? "No caption", image: photo, action: .photo(photo, caption: caption ?? "", to: bot.ref), bot: bot.title))
     }
 
@@ -407,19 +461,13 @@ final class HandsFree {
 
     private func requestConfirmation(_ confirmation: Confirmation) {
         pending = confirmation
-        glasses.show(Self.card(for: confirmation))
-        let how = glasses.status.isConnected ? "Pinch to confirm." : "Say yes to confirm."
-        voice.say("\(confirmation.question) \(how)")
-    }
-
-    static func card(for confirmation: Confirmation) -> GlassesCard {
-        GlassesCard(title: confirmation.question, body: confirmation.detail, options: ["Confirm", "Cancel"], image: confirmation.image)
-    }
-
-    /// Whether the glasses show the confirmation, so a pinch means yes to it: not while they show something else.
-    private var showingConfirmation: Bool {
-        guard let pending, !listening else { return false }
-        return !glasses.hasDisplay || glasses.shown == Self.card(for: pending)
+        confirmPage = 0
+        confirmCommand = nil
+        clearMoment()
+        render()
+        // A pinch confirms only what the display shows whole: with more pages to read, saying yes is the quick way.
+        let byPinch = glasses.status.isConnected && (!glasses.hasDisplay || screen.pressable.contains("confirm"))
+        voice.say("\(confirmation.question) \(byPinch ? "Pinch" : "Say yes") to confirm.")
     }
 
     /// The person said yes: what waited goes.
@@ -439,28 +487,32 @@ final class HandsFree {
                 let why = now.checking.contains(ask.project) ? "Still checking that one: try again in a moment." : "That was already answered."
                 return report(why, speak: true)
             }
-            glasses.show(GlassesCard(title: confirmation.bot, body: "Sending “\(option)”…"))
+            show(Moment(bot: confirmation.bot, heading: "Sending", words: option, working: true))
             do {
                 try await workspace.answer(ask, with: option)
                 guard live else { return }
+                setAside.insert(ask.id)
                 let done = option == "Approve" ? "Approved" : option == "Deny" ? "Denied" : "Answered “\(option)”"
                 note("\(done) on \(confirmation.bot)")
-                glasses.show(GlassesCard(title: confirmation.bot, body: done))
+                switch ask.kind {
+                case .question: self.done("Answered", option, to: confirmation.bot)
+                case .approval(let approval): self.done(done, approval.title, to: confirmation.bot)
+                }
                 voice.say("\(done).")
             } catch {
                 guard live else { return }
-                report(error.message, speak: true)
+                report(error.message, speak: true, on: confirmation.bot)
             }
         case .photo(let jpeg, let caption, let ref):
             model.go(to: ref)
-            glasses.show(GlassesCard(title: confirmation.bot, body: "Sending the photo…"))
+            show(Moment(bot: confirmation.bot, heading: "Sending", words: "Photo", working: true))
             let failed = await workspace.send(caption, photo: Photo(jpeg: jpeg, name: "Glasses.jpg"), to: ref)
             guard live else { return }
             if let failed {
-                report(failed, speak: true)
+                report(failed, speak: true, on: confirmation.bot)
             } else {
                 note("Photo sent to \(confirmation.bot)")
-                glasses.show(GlassesCard(title: confirmation.bot, body: "Photo sent"))
+                done("Sent", "Photo", to: confirmation.bot)
                 voice.say("Sent.")
             }
         case .message(let text, let ref, let answering):
@@ -470,14 +522,7 @@ final class HandsFree {
                 return requestConfirmation(messageConfirmation(text, to: ref, bot: confirmation.bot, answering: now))
             }
             model.go(to: ref)
-            let failed = await workspace.send(text, to: ref)
-            guard live else { return }
-            if let failed {
-                report(failed, speak: true)
-            } else {
-                note("Sent to \(confirmation.bot)")
-                glasses.show(GlassesCard(title: confirmation.bot, body: "Sent: \(text)"))
-            }
+            if await send(text, to: ref, named: confirmation.bot) { setAside.formUnion(now.questions) }
         }
     }
 
@@ -489,46 +534,23 @@ final class HandsFree {
             note("Cancelled")
             voice.say("Cancelled.")
         }
-        restoreDisplay()
+        refresh()
     }
 
     // MARK: - The glasses
 
-    /// A pinch, a button, a picked option.
+    /// A pinch on the display, a button, a gesture on glasses without a display.
     func input(_ input: GlassesInput) {
         switch input {
-        case .option(let index):
-            // Listening: the display's buttons aren't there.
-            guard !listening else { return }
-            if pending != nil {
-                guard showingConfirmation else { return restoreDisplay() }
-                if index == 0 { Task { await confirm() } } else { cancelPending() }
-            } else if let ask = askShown {
-                switch ask.kind {
-                case .question: choose(.option(index), for: ask)
-                case .approval(let approval):
-                    // The display's buttons: Approve and Deny, or Deny alone.
-                    let approve = approval.approvableHere && index == 0
-                    choose(approve ? .approve : .deny, for: ask)
-                }
-            } else {
-                // Buttons of an ask that no longer waits, or not first: the display catches up instead.
-                restoreDisplay()
-            }
+        case .press(let control, let screen):
+            // A pinch is for the screen it was made on: once another is up, it does nothing.
+            guard let shown = glasses.shown, shown.id == screen, shown.pressable.contains(control) else { return }
+            press(control)
         case .select:
-            // While listening a pinch finishes the utterance. On a display a pinch presses the focused button, which
-            // arrives as `.option`; buttons of an ask closed elsewhere are cleared. Without buttons, a pinch confirms
-            // what the glasses show waiting, else talks.
-            if listening { return talk() }
-            if glasses.hasDisplay, glasses.shown?.options.isEmpty == false {
-                if pending == nil, askShown == nil { restoreDisplay() }
-                return
-            }
-            if pending != nil {
-                if showingConfirmation { Task { await confirm() } } else { restoreDisplay() }
-            } else {
-                talk()
-            }
+            // A display takes its own pinches (`.press`). Without one, a pinch finishes the utterance, says yes to what
+            // was just asked aloud, or talks.
+            guard !glasses.hasDisplay else { return }
+            if !listening, pending != nil { Task { await confirm() } } else { talk() }
         case .back:
             if pending != nil { cancelPending() } else if listening { cancelListening() }
         case .action:
@@ -536,25 +558,173 @@ final class HandsFree {
         }
     }
 
-    /// The ask whose buttons the display shows, if it is the one first in what waits now: what a pinch answers.
-    private var askShown: OpenAsk? {
-        let now = waiting
-        guard let top = now.top, let bot = workspace?.bot(top.project), glasses.shown == Self.card(for: top, from: bot, more: now.more) else { return nil }
-        return top
-    }
-
-    /// What the display shows when the person is free: the confirmation waiting, else what waits on them, else
-    /// "Pinch to talk".
-    private func restoreDisplay() {
-        if let pending {
-            glasses.show(Self.card(for: pending))
-        } else {
-            refresh(force: true)
+    private func press(_ control: String) {
+        if listening { return control == "done" ? talk() : cancelListening() }
+        if control == "talk" { return talk() }
+        if let pending { return press(control, confirming: pending) }
+        if let moment, control == "next" || control == "back" {
+            // Why something failed is read on; each page has its time.
+            show(moment, page: momentPage + (control == "next" ? 1 : -1), for: .seconds(20))
+            return
+        }
+        clearMoment()
+        // What they are doing holds the display for a while, and gives way to Home once they've clearly looked away.
+        defer {
+            hold(.seconds(20), then: place == .home ? .toAny : .toNew, browsing: true)
+            refresh()
+        }
+        switch (control, place) {
+        case ("next", .bot(let ref, let reply, let page)):
+            // The reply being read stays, though a newer one comes.
+            let log = workspace?.chats[ref]
+            place = .bot(ref, reply: Screens.reply(in: log, id: reply)?.id, page: page + 1)
+        case ("next", .ask(let ask, let page)): place = .ask(ask, page: page + 1)
+        case ("next", .command(let ask, let page)): place = .command(ask, page: page + 1)
+        case ("back", .bot(let ref, let reply, let page)) where page > 0: place = .bot(ref, reply: reply, page: page - 1)
+        case ("back", .ask(let ask, let page)) where page > 0: place = .ask(ask, page: page - 1)
+        case ("back", .command(let ask, let page)): place = page > 0 ? .command(ask, page: page - 1) : .ask(ask, page: 0)
+        case ("command", .ask(let ask, _)): place = .command(ask, page: 0)
+        case ("approve", .ask(let ask, _)): choose(.approve, for: ask)
+        case ("deny", .ask(let ask, _)): choose(.deny, for: ask)
+        case (_, .ask(let ask, _)) where control.hasPrefix("option."):
+            if let index = Int(control.dropFirst("option.".count)) { choose(.option(index), for: ask) }
+        case ("home", _), ("back", _):
+            if let ask = place.ask { setAside.insert(ask.id) }
+            place = .home
+        default:
+            if let bot = bots.first(where: { Screens.open($0.ref) == control }) { open(bot.ref) }
         }
     }
 
-    /// A chat came on screen: what waits there goes on the display, unless a reply or an outcome shows.
+    private func press(_ control: String, confirming pending: Confirmation) {
+        switch control {
+        case "confirm":
+            Task { await confirm() }
+            return
+        case "cancel": return cancelPending()
+        case "command": confirmCommand = 0
+        case "next": if let page = confirmCommand { confirmCommand = page + 1 } else { confirmPage += 1 }
+        case "back": if let page = confirmCommand { confirmCommand = page > 0 ? page - 1 : nil } else { confirmPage = max(0, confirmPage - 1) }
+        default: break
+        }
+        render()
+    }
+
+    /// Opens a bot, on the display and as the one spoken to: what it waits for, else its latest reply.
+    private func open(_ ref: ProjectRef) {
+        model.go(to: ref)
+        // The phone may be in a pocket, its chat not on screen: read it here.
+        if let workspace { Task { await workspace.open(ref) } }
+        place = .bot(ref, reply: nil, page: 0)
+        opening = ref
+        let asks = waiting.asks.filter { $0.project == ref }.map(\.id)
+        if setAside.isSuperset(of: asks) { setAside.subtract(asks) }
+        hold(.seconds(20), then: .toNew, browsing: true)
+    }
+
+    /// The screen for where things are now.
+    private var screen: GlassesScreen {
+        guard let workspace else { return Screens.start(paired: false) }
+        if listening { return Screens.listening(to: unnamed(addressee)?.title, words: partial) }
+        if let pending {
+            if let page = confirmCommand, case .answer(let ask, _) = pending.action, case .approval(let approval) = ask.kind, let command = approval.command {
+                return Screens.command(command, id: "\(pending.id)", bot: pending.bot, page: page)
+            }
+            return Screens.confirm(pending, page: confirmPage)
+        }
+        if let moment { return Screens.moment(moment, page: momentPage) }
+        switch place {
+        case .bot(let ref, let reply, let page):
+            guard let bot = workspace.bot(ref) else { break }
+            return Screens.bot(bot, reply: Screens.reply(in: workspace.chats[ref], id: reply), log: workspace.chats[ref], page: page)
+        case .ask(let ask, let page):
+            guard let bot = workspace.bot(ask.project) else { break }
+            return Screens.ask(ask, from: bot, page: page)
+        case .command(let ask, let page):
+            guard let bot = workspace.bot(ask.project), case .approval(let approval) = ask.kind, let command = approval.command else { break }
+            return Screens.command(command, id: ask.id, bot: bot.title, page: page)
+        case .home: break
+        }
+        guard workspace.loaded else { return Screens.start(paired: true) }
+        return Screens.home(bots: bots, waiting: waiting, current: unnamed(nil), offline: workspace.phase != .live)
+    }
+
+    /// Puts the screen for now on the display. Each send redraws it all and moves the highlight back to the start, so
+    /// a screen that only updates itself does it now and then: words each second, the rest more slowly.
+    private func render() {
+        guard live else { return }
+        update?.cancel()
+        let screen = screen
+        guard screen != glasses.shown else { return }
+        if screen.id == glasses.shown?.id {
+            let turn = sentAt + (listening ? .seconds(1) : .seconds(8))
+            if ContinuousClock.now < turn {
+                update = Task {
+                    try? await Task.sleep(until: turn)
+                    if !Task.isCancelled { render() }
+                }
+                return
+            }
+        }
+        sentAt = .now
+        glasses.show(screen)
+    }
+
+    /// Keeps the place on the display a while. Two minutes after that nobody is looking: it goes Home.
+    private func hold(_ time: Duration, then after: Yields, browsing: Bool = false) {
+        stay?.cancel()
+        yields = .toNothing
+        self.browsing = browsing
+        stay = Task {
+            try? await Task.sleep(for: time)
+            guard !Task.isCancelled, live else { return }
+            yields = after
+            self.browsing = false
+            refresh()
+            try? await Task.sleep(for: .seconds(120))
+            guard !Task.isCancelled, live else { return }
+            release()
+            if case .ask = place {} else { place = .home }
+            refresh()
+        }
+    }
+
+    private func release() {
+        stay?.cancel()
+        yields = .toAny
+        browsing = false
+    }
+
+    /// Shows something being done, or done, over the place the display is at.
+    private func show(_ moment: Moment, page: Int = 0, for time: Duration? = nil) {
+        clearMoment()
+        self.moment = moment
+        momentPage = page
+        render()
+        guard let time else { return }
+        momentEnd = Task {
+            try? await Task.sleep(for: time)
+            guard !Task.isCancelled, live else { return }
+            self.moment = nil
+            refresh()
+        }
+    }
+
+    private func clearMoment() {
+        momentEnd?.cancel()
+        moment = nil
+    }
+
+    /// Done: said for a moment, then the display goes on to what waits, or Home.
+    private func done(_ heading: String, _ words: String, to bot: String) {
+        place = .home
+        release()
+        show(Moment(bot: bot, heading: heading, words: words), for: .seconds(2.5))
+    }
+
+    /// A chat came on screen on the phone: what waits there goes on the display, unless a reply or the wearer holds it.
     func entered(_ ref: ProjectRef) {
+        if place.bot != ref { opening = ref }
         refresh()
     }
 
@@ -588,116 +758,102 @@ final class HandsFree {
         refresh()
     }
 
-    /// Reads the asks of bots that wait on the person but whose asks aren't known at their chat state now. One that
-    /// failed at this state waits for the connection to come back.
+    /// Reads the asks of bots that wait on the person but whose asks aren't known at their chat state now, once at each
+    /// state: one that failed waits for the connection to come back.
     private func read(_ refs: [ProjectRef]) {
         guard let workspace else { return }
         for ref in refs where !reading.contains(ref) {
             let state = workspace.bot(ref)?.chat
             let revision = workspace.revisions[ref, default: 0]
-            if let done = reads[ref], done.state == state, done.revision == revision, done.asks == nil { continue }
+            if let done = reads[ref], done.state == state, done.revision == revision { continue }
             reading.insert(ref)
             Task {
-                let asks = await workspace.readOpenAsks(ref)
+                let messages = await workspace.readWaiting(ref)
                 guard live else { return }
                 reading.remove(ref)
                 // At the state and revision from before the read: a change during it leaves it out of date.
-                reads[ref] = WaitingOnMe.Read(state: state, revision: revision, asks: asks)
+                reads[ref] = WaitingOnMe.Read(state: state, revision: revision, messages: messages)
                 refresh()
+                // Whose they are is asked again too, if that failed.
+                if workspace.me == nil { await workspace.readMe() }
             }
         }
     }
 
-    /// Puts what waits on the person on the display, when they're free: the first ask with its answers (said aloud the
-    /// first time), or a bot being checked, read-only. Replies heard while busy are said first, and a reply keeps the
-    /// display a few seconds before what waits follows it. Unless `force`, it replaces only "Pinch to talk", its own
-    /// earlier card or a reply that has had its time, or comes as an ask not said yet.
-    private func refresh(force: Bool = false) {
-        guard live, let workspace else { return }
+    /// Moves the display on, when the person is free: to the replies that came while they were busy, else to the first
+    /// ask waiting, said aloud the first time. An ask on the display stays until it is answered or a new one comes; a
+    /// place that holds the display (`hold`) stays for its time.
+    private func refresh() {
+        guard live else { return }
+        defer { render() }
+        guard let workspace else { return }
         let now = waiting
         read(now.checking)
         guard pending == nil, !listening, !busy else { return }
-        // Replies heard while busy go first, each in turn; what waits comes once the last has had its time.
-        let replies = unheard
-        unheard = []
-        var said: GlassesCard?
-        for reply in replies where reply.ref == model.activeBot {
-            if let bot = workspace.bot(reply.ref), let message = workspace.chats[reply.ref]?.messages.first(where: { $0.messageId == reply.messageId }) {
-                said = say(message, from: bot) ?? said
+        if !browsing {
+            let replies = unheard
+            unheard = []
+            var said = false
+            for reply in replies where reply.ref == model.activeBot {
+                if let bot = workspace.bot(reply.ref), let message = workspace.chats[reply.ref]?.messages.first(where: { $0.messageId == reply.messageId }) {
+                    said = say(message, from: bot) || said
+                }
+            }
+            if said { return }
+        }
+        guard moment == nil else { return }
+        // The ask on the display is over: answered, here or elsewhere. One being read again stays meanwhile.
+        if let ask = place.ask, !now.asks.contains(where: { $0.id == ask.id }), !now.checking.contains(ask.project) {
+            place = .home
+            if !browsing { release() }
+        }
+        if let ref = opening, browsing || yields != .toNothing, !now.checking.contains(ref) {
+            opening = nil
+            if let ask = now.asks.first(where: { $0.project == ref && !setAside.contains($0.id) }) {
+                place = .ask(ask, page: 0)
+            } else if place == .bot(ref, reply: nil, page: 0), let question = now.inWords.first(where: { $0.projectRef == ref }) {
+                // Asked in words: its question, though it said more since.
+                place = .bot(ref, reply: question.id, page: 0)
             }
         }
-        if let said { return hold(said) }
-        if force {
-            replyHold?.cancel()
-            replyHold = nil
-        } else if replyHold != nil {
-            return
+        if yields != .toNothing, let top = now.asks.first(where: { !setAside.contains($0.id) }), top.id != place.ask?.id {
+            if !announced.contains(top.id) || (yields == .toAny && place.ask == nil) { place = .ask(top, page: 0) }
         }
-        var card: GlassesCard?
-        var fresh = false
-        if let top = now.top, let bot = workspace.bot(top.project) {
-            card = Self.card(for: top, from: bot, more: now.more)
-            fresh = announced.insert(top.id).inserted
-            if fresh { voice.say(Self.spoken(top, from: bot)) }
-        } else if let ref = now.checking.first, let bot = workspace.bot(ref) {
-            card = Self.checking(bot)
-        }
-        let idle = GlassesCard(title: current?.title ?? "fleetd", body: "Pinch to talk")
-        let mine = glasses.shown == nil || glasses.shown?.body == idle.body || (waitingCard != nil && glasses.shown == waitingCard)
-        // A reply that has had its time gives way to what waits, but not to "Pinch to talk".
-        let replyDone = reply != nil && glasses.shown == reply
-        waitingCard = card
-        if let card {
-            if force || mine || fresh || replyDone { glasses.show(card) }
-        } else if force || mine {
-            glasses.show(idle)
-        }
-    }
-
-    /// A reply is on the display: it stays there a few seconds before what waits may take its place.
-    private func hold(_ card: GlassesCard) {
-        reply = card
-        replyHold?.cancel()
-        replyHold = Task {
-            try? await Task.sleep(for: .seconds(6))
-            guard !Task.isCancelled, live else { return }
-            replyHold = nil
-            refresh()
+        if let ask = place.ask, announced.insert(ask.id).inserted, let bot = workspace.bot(ask.project) {
+            voice.say(Self.spoken(ask, from: bot))
         }
     }
 
     // MARK: - From the leads
 
     /// A lead's message arrived live. A reply in the chat on screen is said and shown, or once the person is free if
-    /// they're busy. Asks aren't taken from it: they come from what waits (`refresh`), which the message changed.
+    /// they're busy or reading something else. Asks aren't taken from it: they come from what waits (`refresh`), which
+    /// the message changed.
     func announce(_ message: ChatMessage, from bot: Bot) {
         guard live, bot.ref == model.activeBot, OpenAsks.find(in: [message]).isEmpty else { return }
-        guard pending == nil, !listening, !busy else {
+        let awaited = place == .bot(bot.ref, reply: nil, page: 0)
+        guard pending == nil, !listening, !busy, !browsing || awaited else {
             unheard.append((bot.ref, message.messageId))
             return
         }
-        if let card = say(message, from: bot) { hold(card) }
+        if say(message, from: bot) { render() }
     }
 
-    /// Says a reply and shows it: the card shown, `nil` when it has no words.
-    private func say(_ message: ChatMessage, from bot: Bot) -> GlassesCard? {
-        let card = Self.card(for: message, from: bot)
-        guard !card.body.isEmpty else { return nil }
-        voice.speak(card.body)
-        glasses.show(card)
-        return card
-    }
-
-    /// What a reply says, glanceable: its words, a few lines of them.
-    static func card(for message: ChatMessage, from bot: Bot) -> GlassesCard {
-        var lines: [String] = []
-        for bubble in message.bubbles {
-            if case .words(let words, _) = bubble { lines.append(words) }
+    /// Says a reply and shows it, long enough to read its first page. `false` when it has no words.
+    private func say(_ message: ChatMessage, from bot: Bot) -> Bool {
+        let words = message.bubbles.compactMap { bubble in
+            if case .words(let words, _) = bubble { words } else { nil }
         }
-        return GlassesCard(title: bot.title, body: Self.glanceable(lines.joined(separator: "\n\n")))
+        let spoken = Self.glanceable(words.joined(separator: "\n\n"))
+        guard !spoken.isEmpty else { return false }
+        voice.speak(spoken)
+        clearMoment()
+        place = .bot(bot.ref, reply: message.messageId, page: 0)
+        hold(.seconds(max(6, min(20, spoken.count / 12))), then: .toAny)
+        return true
     }
 
-    /// The first lines of a reply, without Markdown's marks: the display holds a few short lines.
+    /// The first lines of a reply, without Markdown's marks: enough to say aloud. The display has the rest.
     static func glanceable(_ text: String, limit: Int = 220) -> String {
         let plain = text
             .replacingOccurrences(of: #"```[\s\S]*?```"#, with: "", options: .regularExpression)
@@ -738,9 +894,11 @@ final class HandsFree {
         }
     }
 
-    private func report(_ problem: String, speak: Bool) {
+    private func report(_ problem: String, speak: Bool, on bot: String? = nil) {
         note(problem)
         if speak { voice.say(problem) }
-        glasses.show(GlassesCard(title: current?.title ?? "fleetd", body: problem))
+        let moment = Moment(bot: bot, heading: "Not done", words: problem, failed: true)
+        let isLong = Screens.moment(moment, page: 0).pressable.contains("next")
+        show(moment, for: .seconds(isLong ? 20 : 6))
     }
 }

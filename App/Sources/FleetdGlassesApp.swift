@@ -18,6 +18,8 @@ struct FleetdGlassesApp: App {
                 .environment(model)
                 .onOpenURL { model.open($0) }
                 .task {
+                    // The tests connect the simulated glasses themselves: there is one pair.
+                    guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
                     // Simulated glasses, or real ones set up before, connect by themselves.
                     if model.glasses.isSimulated || GlassesLayer.wasSetUp { await model.glasses.connect() }
                 }

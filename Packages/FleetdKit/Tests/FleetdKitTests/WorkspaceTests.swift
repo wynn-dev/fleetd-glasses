@@ -227,7 +227,7 @@ private func ids() -> () -> String {
     @Test func readsABotsOpenAsksFreshWithoutOpeningItsChat() async throws {
         // Only the approval still waits: the question that came with it was answered elsewhere meanwhile.
         hub.answer("chat_history", #"{"messages":[{"messageId":"m6","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":7,"author":"lead","state":"final","text":"","createdAt":"2026-10-28T12:00:00Z","item":{"kind":"command_approval","requestId":"Q7","machineId":"devbox","state":"open","gated":{"argv":["./deploy.sh","--prod"],"class":"prod_write","reason":"Deploy the stock changes","timeoutSec":600}}}],"moreBefore":false,"state":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"lastSeq":90,"leadWorking":false,"needsYou":true}}"#)
-        let asks = try #require(await workspace.readOpenAsks(inventory))
+        let asks = OpenAsks.find(in: try #require(await workspace.readWaiting(inventory)))
         #expect(asks.map(\.id) == ["m6#0"])
         #expect(hub.calls("chat_history").first?["waiting"] == .bool(true))
         // The chat stays as it was: not opened, not watched.
@@ -239,6 +239,7 @@ private func ids() -> () -> String {
     /// never "nothing" from what couldn't be read.
     @Test func whatWaitsOnMeIsOnlyWhatIsKnownNow() async throws {
         try await openInventory()
+        let me = "p1"
         let page = try #require(workspace.chats[inventory])  // Its waiting read failed: the page alone.
         var whole = page
         whole.waitingRead = true
@@ -246,7 +247,7 @@ private func ids() -> () -> String {
         loading.loading = true
         // Kim's ask (m5) isn't this person's.
         let all = whole.openAsks
-        let asks = all.filter { $0.isFor(workspace.me) }
+        let asks = all.filter { $0.isFor(me) }
         #expect(asks.map(\.id) == ["m2#1", "m6#0"])
         let now = try #require(workspace.bot(inventory)?.chat)
         let before = ProjectChatState(projectRef: inventory, lastSeq: now.lastSeq - 1, needsYou: true)
@@ -277,11 +278,52 @@ private func ids() -> () -> String {
         ]
         for row in rows {
             let reads = row.read.map { [inventory: $0] } ?? [:]
-            let waiting = WaitingOnMe.derive(bots: workspace.bots, chats: row.chats, reads: reads, revisions: [inventory: row.revision], me: workspace.me, watched: row.watched)
+            let waiting = WaitingOnMe.derive(bots: workspace.bots, chats: row.chats, reads: reads, revisions: [inventory: row.revision], me: me, watched: row.watched)
             #expect(waiting.asks.map(\.id) == row.asks, "\(row.name)")
             #expect(waiting.checking == (row.checking ? [inventory] : []), "\(row.name)")
             #expect(waiting.more == max(0, row.asks.count - 1), "\(row.name)")
         }
+    }
+
+    /// A question without buttons waits until it is answered: by a reply to it, or anything the person it is for writes.
+    @Test func aQuestionInWordsWaitsUntilItIsAnswered() throws {
+        func message(_ id: String, _ seq: Int, _ fields: String) throws -> ChatMessage {
+            try JSONDecoder().decode(ChatMessage.self, from: Data(#"{"messageId":"\#(id)","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":\#(seq),"createdAt":"2026-10-28T12:00:00Z","state":"final",\#(fields)}"#.utf8))
+        }
+        let marked = try message("q1", 1, #""author":"lead","text":"Say which shelf.","parts":[{"start":0,"end":16,"reply":"ask"}]"#)
+        let plain = try message("q2", 2, #""author":"lead","text":"Counted. Ship it?""#)
+        let kims = try message("q3", 3, #""author":"lead","text":"And you?","for":{"personId":"p2","name":"Kim"}"#)
+        let told = [
+            try message("t1", 4, #""author":"lead","text":"See https://example.com/?page=2 for more.""#),
+            try message("t2", 5, #""author":"lead","text":"Why? It was slow.","parts":[{"start":0,"end":17,"reply":"info"}]"#),
+        ]
+        let asked = [marked, plain, kims] + told
+        #expect(OpenAsks.inWords(asked).map(\.messageId) == ["q1", "q2", "q3"])
+        let reply = try message("h1", 6, #""author":"human","text":"The top one","replyTo":{"messageId":"q1","part":0},"person":{"personId":"p1","name":"Ana"}"#)
+        #expect(OpenAsks.inWords(asked + [reply]).map(\.messageId) == ["q2", "q3"])
+        let words = try message("h2", 7, #""author":"human","text":"Yes","person":{"personId":"p1","name":"Ana"}"#)
+        #expect(OpenAsks.inWords(asked + [words]).map(\.messageId) == ["q3"])
+
+        // Kim's isn't this person's, and nothing waits once the hub says so.
+        let bots = workspace.bots
+        let state = try #require(workspace.bot(inventory)?.chat)
+        let read = WaitingOnMe.Read(state: state, revision: 0, messages: asked)
+        #expect(WaitingOnMe.derive(bots: bots, chats: [:], reads: [inventory: read], me: workspace.me, watched: nil).inWords.map(\.messageId) == ["q1", "q2"])
+        var log = ChatLog()
+        (log.loading, log.waitingRead, log.messages) = (false, true, asked)
+        #expect(WaitingOnMe.derive(bots: bots, chats: [inventory: log], reads: [:], me: workspace.me, watched: inventory).inWords.map(\.messageId) == ["q1", "q2"])
+        // Until who this person is is known, one addressed to someone may be theirs, in words or with options.
+        for chats in [[:], [inventory: log]] {
+            let unknown = WaitingOnMe.derive(bots: bots, chats: chats, reads: [inventory: read], me: nil, watched: inventory)
+            #expect(unknown.inWords.map(\.messageId) == ["q1", "q2"] && unknown.checking == [inventory])
+        }
+        let card = OpenAsk(project: inventory, messageId: "q4", part: 0, question: "Ship it?", kind: .question(options: ["Yes"]), for: PersonRef(personId: "p2", name: "Kim"))
+        let cards = [inventory: WaitingOnMe.Read(state: state, asks: [card])]
+        #expect(WaitingOnMe.derive(bots: bots, chats: [:], reads: cards, me: nil, watched: nil).checking == [inventory])
+        #expect(WaitingOnMe.derive(bots: bots, chats: [:], reads: cards, me: "p1", watched: nil).checking.isEmpty)
+        var quiet = try #require(workspace.bot(inventory))
+        quiet.chat = ProjectChatState(projectRef: inventory, lastSeq: 7, needsYou: false)
+        #expect(WaitingOnMe.derive(bots: [quiet], chats: [inventory: log], reads: [:], me: workspace.me, watched: inventory).inWords.isEmpty)
     }
 
     /// Any change to a bot's messages counts, open chat or not: a dismissal needn't move its chat state.

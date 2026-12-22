@@ -99,6 +99,7 @@ targets:
     dependencies:
       - target: FleetdGlasses
       - package: FleetdKit
+      - package: GlassesKit
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

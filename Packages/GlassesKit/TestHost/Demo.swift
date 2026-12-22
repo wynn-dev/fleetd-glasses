@@ -39,7 +39,9 @@ struct Demo: App {
                     let jpeg = try await glasses.capturePhoto()
                     photo = UIImage(data: jpeg)
                     preview = glasses.displayPreview()
-                    try await glasses.show(GlassesCard(title: "Camera check", body: "Share this photo?", options: ["Send", "Cancel"], image: jpeg))
+                    try await glasses.show(GlassesScreen(
+                        id: "photo", caption: "Camera check", heading: "Share it?", text: ["The test chart"], image: jpeg,
+                        controls: [.init("send", "Send"), .init("cancel", "Cancel")]))
                 } catch {
                     status = error.localizedDescription
                 }
