@@ -101,12 +101,17 @@ struct GlassesDisplay: View {
     }
 
     private var words: String {
-        ([screen.caption, screen.heading].compactMap { $0 } + screen.text + screen.note + screen.rows.map(\.title)).joined(separator: ". ")
+        let thread = screen.thread.map { thread in
+            [thread.name, thread.status].compactMap { $0 } + thread.bubbles.map { bubble in
+                (bubble.from == .you ? "You: " : "") + bubble.paragraphs.map { $0.lines.joined(separator: " ") }.joined(separator: ". ")
+            }
+        } ?? []
+        return ([screen.caption, screen.heading].compactMap { $0 } + thread + screen.text + screen.note + screen.rows.map(\.title)).joined(separator: ". ")
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: Layout.gap) {
-            if screen.caption != nil || screen.heading != nil || !screen.text.isEmpty || !screen.note.isEmpty || screen.image != nil { card }
+            if let thread = screen.thread { conversation(thread) } else if screen.caption != nil || screen.heading != nil || !screen.text.isEmpty || !screen.note.isEmpty || screen.image != nil { card }
             if !screen.controls.isEmpty || screen.aside != nil { bar }
             ForEach(screen.rows) { row($0) }
         }
@@ -139,6 +144,56 @@ struct GlassesDisplay: View {
         .padding(.vertical, Layout.cardPadding.vertical)
         .padding(.horizontal, Layout.cardPadding.horizontal)
         .background(Self.surface, in: .rect(cornerRadius: 40, style: .continuous))
+    }
+
+    /// As tall as the display makes it, however little is said.
+    private func conversation(_ thread: GlassesScreen.Thread) -> some View {
+        VStack(alignment: .leading, spacing: Layout.gap) {
+            HStack(spacing: Layout.iconGap) {
+                line(thread.name, .meta).frame(maxWidth: .infinity, alignment: .leading)
+                if let status = thread.status { line(status, .meta, dim: true).fixedSize() }
+            }
+            .padding(.vertical, Layout.namePadding)
+            .padding(.horizontal, Layout.cardPadding.horizontal)
+            .background(Self.surface, in: .rect(cornerRadius: 24, style: .continuous))
+            ForEach(Array(thread.bubbles.enumerated()), id: \.offset) { bubble($1) }
+        }
+        .frame(height: Layout.name + Layout.bubbles, alignment: .top)
+    }
+
+    private func bubble(_ bubble: GlassesScreen.Thread.Bubble) -> some View {
+        VStack(alignment: .leading, spacing: Layout.textGap) {
+            ForEach(Array(bubble.paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                let dim = bubble.from == .status || paragraph.tone != .plain
+                HStack(alignment: .top, spacing: 0) {
+                    if let mark = paragraph.mark {
+                        line(mark, dim: true)
+                            .fixedSize()
+                            .padding(.trailing, Layout.textGap)
+                            .frame(width: paragraph.indent, alignment: .trailing)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(paragraph.lines.enumerated()), id: \.offset) { line($1, paragraph.style, dim: dim) }
+                    }
+                    .padding(.leading, paragraph.mark == nil ? paragraph.indent : 0)
+                }
+            }
+        }
+        .frame(maxWidth: bubble.from == .status ? nil : .infinity, alignment: .leading)
+        .padding(.vertical, Layout.bubblePadding)
+        .padding(.horizontal, Layout.cardPadding.horizontal)
+        .background(Self.surface, in: .rect(cornerRadius: 28, style: .continuous))
+        .padding(.leading, bubble.from == .you ? Layout.inset : 0)
+    }
+
+    /// One line, already cut to its width.
+    private func line(_ words: String, _ style: GlassesText.Style = .body, dim: Bool = false) -> some View {
+        Text(words)
+            .font(.system(size: style.size, weight: style == .heading ? .bold : .regular))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(height: style.lineHeight)
+            .foregroundStyle(.white.opacity(dim ? 0.7 : 1))
     }
 
     private var bar: some View {
@@ -228,7 +283,7 @@ struct GlassesPane: View {
                             .foregroundStyle(Theme.secondary)
                             .lineLimit(1)
                         if !open {
-                            Text(screen.heading ?? screen.caption ?? "Home")
+                            Text(screen.thread?.name ?? screen.heading ?? screen.caption ?? "Home")
                                 .font(.caption)
                                 .foregroundStyle(Theme.tertiary)
                                 .lineLimit(1)

@@ -528,6 +528,49 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         #expect(workspace.chats[bakery]?.outgoing.isEmpty == true && workspace.openAsks(bakery).isEmpty)
     }
 
+    /// Sent again from the glasses with the link still down: the pinch was a yes to what was asked by then.
+    @Test func whatIsRetriedOfflineFromTheGlassesAnswersNoQuestionThatCameMeanwhile() async throws {
+        let workspace = launch()
+        hub.answer("chat_history", page([message(1)]))
+        hub.answer("chat_history", page([]))
+        await workspace.open(bakery)
+        hub.fail("chat_send", HubError(code: "failed", message: "The disk is full."))
+        _ = await workspace.send("Turn it off", to: bakery)
+        hub.fail("chat_send", offline)
+        await workspace.retry("id-1", to: bakery, agreed: [])
+        #expect(workspace.chats[bakery]?.outgoing.first?.waiting == true)
+        for _ in 0..<2 {
+            hub.answer("chat_history", page([message(1), question(2)]))
+            hub.answer("chat_history", page([question(2)]))
+        }
+        workspace.apply(snapshot(lastSeqs: [bakery: 1]))
+        try await until("it is held") { workspace.chats[bakery]?.outgoing.first?.failure != nil }
+        #expect(hub.calls("chat_send").count == 2, "no one said yes to answering it")
+    }
+
+    /// Words said offline aren't sent by themselves beside a sign-in or a code asked for since: they may be meant for it.
+    @Test func whatWasSaidOfflineGoesPastNoRequestThatCameMeanwhile() async throws {
+        let workspace = launch()
+        hub.answer("chat_history", page([message(1)]))
+        hub.answer("chat_history", page([]))
+        await workspace.open(bakery)
+        hub.fail("chat_send", offline)
+        _ = await workspace.send("Try the other one", to: bakery)
+        let code = message(2, "lead", "", more: #","item":{"kind":"secret_request","requestId":"r1","state":"open","name":"beans","text":"To order beans."}"#)
+        for _ in 0..<2 {
+            hub.answer("chat_history", page([message(1), code]))
+            hub.answer("chat_history", page([code]))
+        }
+        workspace.apply(snapshot(lastSeqs: [bakery: 1]))
+        try await until("it is held") { workspace.chats[bakery]?.outgoing.first?.failure != nil }
+        #expect(workspace.chats[bakery]?.outgoing.first?.failure == "A request for the fleetd app came in first. Retry sends this as a message.")
+        #expect(hub.calls("chat_send").count == 1)
+        // The person says yes to it, and the workspace is there.
+        hub.answer("chat_send", sent(3, "id-1", "Try the other one"))
+        await workspace.retry("id-1", to: bakery, agreed: [])
+        #expect(hub.calls("chat_send").count == 2 && workspace.chats[bakery]?.outgoing.isEmpty == true)
+    }
+
     /// A question ending in code, and one only the workspace counts as such.
     @Test(arguments: ["Should the prompt say `Continue?`", "Tell me which oven to use."])
     func whatWasSaidOfflineAnswersNoneInWordsEither(question: String) async throws {

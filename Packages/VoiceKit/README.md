@@ -52,11 +52,12 @@ for await event in listener.start(hints: botNames) {
     }
 }
 
-// Push-to-talk released (or just wait: it ends 1.6 s after the last word).
+// Push-to-talk released (or just wait: it ends 1 s after a finished sentence, 1.6 s after any other last word).
 listener.stop()
 
-// A lead replied.
-speaker.speak(reply.markdown)
+// A lead is writing a reply: each sentence is said once it is whole.
+speaker.speak(soFar, id: reply.id, finished: false)
+speaker.speak(reply.markdown, id: reply.id)
 ```
 
 ## VoiceListener
@@ -65,7 +66,7 @@ speaker.speak(reply.markdown)
 @MainActor final class VoiceListener {
     init(audio: any AudioInput = MicrophoneInput(),
          transcriber: any Transcriber = SystemTranscriber(),
-         options: Options = Options())            // silenceTimeout: 1.6 s (nil: until stop()), noSpeechTimeout: 8 s
+         options: Options = Options())            // silenceTimeout: 1.6 s (nil: until stop()), sentenceTimeout: 1 s, noSpeechTimeout: 8 s
     var isListening: Bool { get }
     func start(hints: [String] = []) -> AsyncStream<ListenerEvent>   // .partial(String)… then .final(String) or .failed(VoiceError)
     func stop()                                   // finish: the final transcript follows
@@ -81,8 +82,9 @@ speaker.speak(reply.markdown)
   there), so on a simulator the default allows Apple's servers. That path wants speech recognition granted to the
   app (`xcrun simctl privacy <device> grant speech-recognition <bundle id>`).
 - `hints` (bot names) bias recognition towards words it wouldn't guess.
-- It ends by itself once the transcript has stood still for `silenceTimeout`, or after `noSpeechTimeout` with no
-  words at all (an empty `final`). It watches the transcript, not the loudness, so a noisy street can't hold the
+- It ends by itself once no word has come for `silenceTimeout`, for `sentenceTimeout` when the words end a sentence,
+  or after `noSpeechTimeout` with no words at all (an empty `final`). A full stop or capital the recognizer adds later
+  isn't a new word. It watches the transcript, not the loudness, so a noisy street can't hold the
   microphone open.
 - Permissions are asked for on first use and a refusal arrives as `.failed(.microphoneDenied)` or
   `.failed(.speechRecognitionDenied)`, each with a sentence in `localizedDescription` to show or say. Call
@@ -144,13 +146,14 @@ The rules it keeps:
 ```swift
 @MainActor final class VoiceSpeaker {
     init(voice: (any SpeechVoice)? = nil, limit: Int = SpeechText.defaultLimit)   // the system's best voice; 500 characters
-    func speak(_ reply: String)        // a lead's Markdown reply, cleaned and capped, queued
+    // a lead's Markdown reply, cleaned and capped, queued a sentence at a time; given again as it grows, with its id
+    func speak(_ reply: String, id: String? = nil, finished: Bool = true, more: String = SpeechText.more)
     func say(_ line: String)           // a short line of the app's own, as written
     func repeatLast() -> Bool          // the last reply again, now
     func interrupt()                   // the person is talking: stop mid-word, drop the queue
     var isSpeaking: Bool { get }
     var lastReply: String? { get }
-    let events: AsyncStream<SpeakerEvent>   // .speaking(String), .idle(interrupted: Bool)
+    let events: AsyncStream<SpeakerEvent>   // .speaking(String, reply: String?), .idle(interrupted: Bool)
 }
 ```
 
@@ -159,11 +162,11 @@ The rules it keeps:
 | Written | Said |
 | --- | --- |
 | `**Done**: see [the pull request](https://…)` | Done: see the pull request. |
-| a fenced code block | A code snippet. |
+| a fenced code block | Code on your phone. |
 | `` `Sources/VoiceKit/CommandParser.swift` `` | CommandParser.swift |
 | `https://example.com/a/b` | a link |
-| a Markdown table | A table. |
-| a `fleetd-block` image with a caption | An image: the caption. |
+| a Markdown table | A table on your phone. |
+| a `fleetd-block` image with a caption | A photo on your phone: the caption. |
 | headings, lists, quotes | their words, one sentence each |
 | a reply longer than the limit | its first whole sentences, then "More on your phone." |
 

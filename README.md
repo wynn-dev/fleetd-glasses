@@ -24,15 +24,24 @@ Pinch on the Neural Band (or press the glasses' button, the phone's mic, a heads
 
 Leads' replies in the chat on screen, and asks from any bot waiting on you, are spoken through the glasses and shown on
 their display. Answering an ask and sending a photo wait for one confirmation, a pinch on the glasses (or "yes"), so a
-misheard word never approves anything. Plain messages go at once.
+misheard word never approves anything. Other messages go at once, unless they hold numbers or a question, sign-in, code
+or import waits there: then they are shown, read back and wait for the same yes.
+
+A reply is read aloud from its first sentence on, while the lead still writes it; what can't be said well (code, a
+table, a chart) is named as on your phone. Talking or opening something else stops it at once. The microphone opens
+only when you ask.
 
 ## The display
 
-![The glasses' display, drawn by Meta's own renderer: Home with the bots that need you and those working, a long reply in pages, a question with its answers, an approval, listening, and a photo waiting for a yes](docs/display.jpg)
+![The glasses' display, drawn by Meta's own renderer: Home with the bots that need you and those working, a conversation from listening to the reply as it is written, earlier messages, a message that wasn't sent, a question with its answers, an approval, and a photo waiting for a yes](docs/display.jpg)
 
 Swipe to move the highlight, pinch to press what is highlighted. **Talk** is highlighted first, so a pinch still talks.
-Home lists the bots that need you, then those working; pinch one to open its question, approval or latest reply. Long
-replies and commands come in pages, more answers scroll. While you talk the highlight is on **Done**, and what needs a
+Home lists the bots that need you, those with a message that wasn't sent or a new reply, then those working; pinch one
+to open its question, approval or conversation. A conversation stays on one screen: your words, then **Working**, then
+the reply growing as it is written, its pages turning with the voice. **Earlier** reads back, yours set in from the
+left, and **Newest** returns. Another bot's reply only leaves a mark beside the name. A message that didn't go keeps
+your words with **Retry**; said offline, it goes by itself once you're back. Long commands come in pages, more answers
+scroll. While you talk the highlight is on **Done**, and what needs a
 yes comes up with **Confirm** highlighted. A pinch counts only for the screen it was made on.
 
 The phone draws the same screen over the chat. Glasses without a display work by voice, touchpad and button.

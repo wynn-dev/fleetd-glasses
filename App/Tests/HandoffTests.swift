@@ -78,7 +78,7 @@ import Testing
         let talk = try await start(fields, said: "")
         defer { talk.close() }
         talk.handsFree.announce(try #require(talk.workspace.chats[inventory]?.messages.first), from: try #require(talk.workspace.bot(inventory)))
-        #expect(talk.glasses.shown?.text.first == first)
+        #expect(talk.glasses.shown?.said.first == first)
     }
 
     nonisolated private static let told = "This doesn't answer “Code for Bean Supply”. Finish it in the fleetd app."
@@ -394,8 +394,11 @@ import Testing
         await talk.handsFree.confirm()
         #expect(talk.sent == [.string("123456")])
         guard photo else { return }
+        // Its conversation is open now, and read: the workspace goes on listing the code.
+        for _ in 0..<200 where talk.workspace.chats[docs]?.waitingRead != true { try await Task.sleep(for: .milliseconds(10)) }
+        try listAtDocs(talk)
         await talk.handsFree.heard("Tell Docs take a photo caption shelf")
-        #expect(talk.handsFree.pending?.detail.hasSuffix("\n" + Self.unnamed) == true)
+        #expect(talk.handsFree.pending?.detail == "Shelf\n" + Self.unnamed)
         await talk.handsFree.heard("No")
         #expect(talk.sent.count == 1)
     }

@@ -43,10 +43,10 @@ import UIKit
         #expect(shop.model.activeBot == Workshop.support)
         press("back")
         press(Screens.open(Workshop.storefront))
-        try await eventually("its reply was read") { glasses.shown?.text.first?.hasPrefix("I finished") == true }
-        #expect(glasses.shown?.heading == "storefront")
+        try await eventually("its reply was read") { glasses.shown?.said.first?.hasPrefix("I finished") == true }
+        #expect(glasses.shown?.thread?.name == "storefront" && glasses.shown?.thread?.status == "Working")
         // The question it went back from is still there to open.
-        press("back")
+        press("home")
         #expect(glasses.shown?.id == "home")
         press(Screens.open(Workshop.inventory))
         #expect(glasses.shown?.rows.map(\.title) == ["North", "South"])
@@ -59,19 +59,19 @@ import UIKit
         #expect(glasses.shown?.heading == nil)
         #expect(glasses.shown?.rows.first?.title == "docs")
         press(Screens.open(Workshop.docs))
-        try await eventually("its question shows") { glasses.shown?.text == ["Short summary or a full changelog?"] }
+        try await eventually("its question shows") { glasses.shown?.said == ["Short summary or a full changelog?"] }
         // The bot says more meanwhile: the question is still what opens.
         try await eventually("its chat was read") { shop.workspace.chats[Workshop.docs]?.waitingRead == true }
         try shop.arrives("d2", in: "docs", "The build is green.")
-        press("back")
+        press("home")
         #expect(glasses.shown?.rows.first?.detail == "Question")
         press(Screens.open(Workshop.docs))
-        #expect(glasses.shown?.text == ["Short summary or a full changelog?"])
+        #expect(glasses.shown?.said == ["Short summary or a full changelog?", "The build is green."])
 
         press("talk")
         try await eventually("the answer waits for a yes") { shop.handsFree.pending != nil }
         #expect(glasses.shown?.heading == "Send this?")
-        #expect(glasses.shown?.text == ["“Full changelog”", "This answers its question."])
+        #expect(glasses.shown?.text == ["“Full changelog”"] && glasses.shown?.note == ["This answers its question."])
         #expect(shop.hub.calls("chat_send").isEmpty)
         press("confirm")
         try await eventually("it was sent") { shop.hub.calls("chat_send").count == 1 }
@@ -93,7 +93,7 @@ import UIKit
         #expect(shop.hub.calls("chat_history").count <= 3)
         await shop.handsFree.heard("Full changelog")
         #expect(shop.handsFree.pending != nil && shop.hub.calls("chat_send").isEmpty)
-        #expect(glasses.shown?.text == ["“Full changelog”", "It may have a question waiting: this would answer it."])
+        #expect(glasses.shown?.text == ["“Full changelog”"] && glasses.shown?.note == ["It may have a question waiting: this would answer it."])
         await shop.handsFree.heard("yes")
         #expect(shop.hub.calls("chat_send").count == 1)
     }
@@ -113,27 +113,28 @@ import UIKit
         defer { shop.handsFree.close() }
         #expect(glasses.shown?.aside == "to storefront")
         press(Screens.open(Workshop.storefront))
-        try await eventually("its reply was read") { glasses.shown?.text.first?.hasPrefix("I finished") == true }
-        var read = try #require(glasses.shown).text
+        try await eventually("its reply was read") { glasses.shown?.said.first?.hasPrefix("I finished") == true }
+        var read = try #require(glasses.shown).said
         #expect(glasses.shown?.focused == "talk")
-        #expect(glasses.shown?.note.first?.hasPrefix("1 of ") == true)
         while glasses.shown?.pressable.contains("next") == true {
             press("next")
-            read += try #require(glasses.shown).text
+            read += try #require(glasses.shown).said
             // Reading on is one pinch a page, until the last.
             #expect(glasses.shown?.focused == (glasses.shown?.pressable.contains("next") == true ? "next" : "talk"))
         }
         let words = read.joined(separator: " ")
-        #expect(words == Screens.paragraphs(Workshop.reply).joined(separator: " "))
-        #expect(words.contains("the checkout work. The") && words.contains("- Split payment_form.tsx out") && words.hasSuffix("list on screen."))
-        #expect(words.contains("Code on your phone") && !words.contains("npm"))
-        // Another reply meanwhile doesn't pull the page away.
-        let page = glasses.shown
+        #expect(words.contains("the checkout work. The") && words.contains("• Split payment_form.tsx out") && words.hasSuffix("list on screen."))
+        #expect(words.contains("npm run build"))
+        // Another reply while they read back doesn't pull the page away.
+        press("earlier")
+        let page = try #require(glasses.shown)
+        #expect(page.pressable == ["talk", "next", "newest"] || page.pressable == ["talk", "next", "earlier", "newest"])
         try shop.arrives("f2", in: "storefront", "One more thing.")
         #expect(glasses.shown == page)
-        press("back")
-        #expect(glasses.shown?.note.first?.hasPrefix("1 of ") == false)
-        while glasses.shown?.id != "home" { press("back") }
+        press("newest")
+        try await eventually("the newest shows") { glasses.shown?.said == ["One more thing."] }
+        press("home")
+        #expect(glasses.shown?.id == "home")
     }
 
     @Test func anApprovalTakesASecondPinchOnWhatTheDisplayShows() async throws {
@@ -219,27 +220,29 @@ import UIKit
         defer { shop.handsFree.close() }
         shop.hub.fail("chat_send", Workshop.failure)
         await shop.handsFree.heard("ship it")
-        var read = try #require(glasses.shown).text
-        #expect(glasses.shown?.heading == "Not done")
-        #expect(glasses.shown?.focused == "talk")
+        var read = try #require(glasses.shown).said
+        #expect(read.prefix(2) == ["You: ship it", "Not sent"])
+        #expect(glasses.shown?.controls.first?.label == "Retry" && glasses.shown?.pressable.contains("talk") == true)
         while glasses.shown?.pressable.contains("next") == true {
             press("next")
-            read += try #require(glasses.shown).text
+            read += try #require(glasses.shown).said
         }
-        #expect(read.count > 2 && read.joined(separator: " ") == Workshop.failure)
-        press("back")
-        #expect(glasses.shown?.heading == "Not done" && glasses.shown?.pressable.contains("next") == true)
+        #expect(read.count > 3 && read.dropFirst(2).joined(separator: " ") == Workshop.failure)
         press("home")
-        #expect(glasses.shown?.id == "home")
+        // It stays there to send again.
+        #expect(glasses.shown?.rows.first?.title == "docs" && glasses.shown?.rows.first?.detail == "Not sent")
+    }
 
-        // A chat that can't be read says why the same way.
+    @Test func aChatThatCannotBeReadSaysWhy() async throws {
+        let shop = try await workshop(quiet: true, current: Workshop.docs)
+        defer { shop.handsFree.close() }
         shop.hub.fail("chat_history", Workshop.failure)
-        press(try #require(glasses.shown?.rows[safe: 1]).id)
-        try await eventually("why shows") { glasses.shown?.text.first?.hasPrefix("Part 1") == true }
-        read = try #require(glasses.shown).text
+        press(Screens.open(Workshop.docs))
+        try await eventually("why shows") { glasses.shown?.said.first?.hasPrefix("Part 1") == true }
+        var read = try #require(glasses.shown).said
         while glasses.shown?.pressable.contains("next") == true {
             press("next")
-            read += try #require(glasses.shown).text
+            read += try #require(glasses.shown).said
         }
         #expect(read.joined(separator: " ") == Workshop.failure)
     }
@@ -272,10 +275,10 @@ import UIKit
         let shop = try await workshop(voice, quiet: true)
         defer { shop.handsFree.close() }
         press(Screens.open(Workshop.docs))
-        try await eventually("its reply was read") { glasses.shown?.text == ["The setup guide is up to date."] }
+        try await eventually("its reply was read") { glasses.shown?.said == ["The setup guide is up to date."] }
         try shop.arrives("d2", in: "docs", "Publish it?", options: ["Yes", "Later"])
         try await Task.sleep(for: .milliseconds(100))
-        #expect(glasses.shown?.heading == "docs")
+        #expect(glasses.shown?.thread?.name == "docs")
         #expect(!voice.spoken.contains { $0.contains("Publish") })
     }
 
@@ -286,7 +289,7 @@ import UIKit
         shop.model.path = [Workshop.docs]
         await shop.workspace.open(Workshop.docs)
         try shop.arrives("d2", in: "docs", "Published the guide.")
-        #expect(glasses.shown?.text == ["Published the guide."])
+        #expect(glasses.shown?.said == ["Published the guide."])
         #expect(voice.spoken == ["Published the guide."])
     }
 
@@ -305,8 +308,8 @@ import UIKit
             #expect(screen.text.count == 3 && screen.heading == "Listening" && screen.focused == "done")
         }
         press("done")
-        try await eventually("it was sent") { glasses.shown?.heading == "Sent" }
-        #expect(glasses.shown?.caption == "To inventory")
+        try await eventually("it was sent") { glasses.shown?.said.last == "Sent" }
+        #expect(glasses.shown?.thread?.name == "inventory")
         #expect(shop.hub.calls("chat_send").count == 1)
     }
 
@@ -333,17 +336,6 @@ import UIKit
         try await eventually("it was sent") { shop.hub.calls("chat_send").count == 1 }
     }
 
-    @Test func markdownReadsAsPlainWords() {
-        let rows: [(String, [String])] = [
-            ("# Done\nAll *three* parts of `stock_sync_job` ran.\nNo errors.", ["Done", "All three parts of stock_sync_job ran. No errors."]),
-            ("1. First\n2. Second\n\n---\n> Quoted", ["1. First", "2. Second", "Quoted"]),
-            ("See [the plan](https://example.com/a) and 2 * 3 * 4.", ["See the plan and 2 * 3 * 4."]),
-            ("| Shelf | Count |\n| --- | --- |\n| A | 4 |", ["Shelf, Count", "A, 4"]),
-            ("Ran it:\n```\nmake\n```\nIt works.", ["Ran it:", "Code on your phone", "It works."]),
-        ]
-        for (markdown, plain) in rows { #expect(Screens.paragraphs(markdown) == plain) }
-    }
-
     /// Nothing on any screen is wider than the display lets it be: names, captions, labels and the widest bar.
     @Test func everyLineFits() async throws {
         let shop = try await workshop(options: ["Yes", String(repeating: "unbroken", count: 20)])
@@ -358,10 +350,22 @@ import UIKit
         press("back")
         press("back")
         press("approve")
+        press("cancel")
+        press("back")
+        press(Screens.open(Workshop.storefront))
+        try await eventually("its reply was read") { glasses.shown?.said.first?.hasPrefix("I finished") == true }
+        while glasses.shown?.pressable.contains("next") == true { press("next") }
+        press("earlier")
         for screen in glasses.sent {
             let width = GlassesScreen.Layout.text
             if let caption = screen.caption { #expect(GlassesText.width(caption, .meta) <= width) }
             for word in screen.text.flatMap({ $0.split(separator: " ") }) { #expect(GlassesText.width(String(word)) <= width) }
+            for bubble in screen.thread?.bubbles ?? [] {
+                let width = bubble.from == .you ? GlassesScreen.Layout.yours : width
+                for paragraph in bubble.paragraphs {
+                    for line in paragraph.lines { #expect(GlassesText.width(line, paragraph.style) + paragraph.indent <= width, "\(line)") }
+                }
+            }
             for row in screen.rows {
                 for word in row.title.split(separator: " ") { #expect(GlassesText.width(String(word)) <= GlassesScreen.Row.titleWidth(detail: row.detail)) }
             }
@@ -369,6 +373,15 @@ import UIKit
             let bar = screen.controls.reduce(0) { $0 + GlassesText.width($1.label, .meta) + 72 }
             #expect(bar <= GlassesScreen.Layout.side - 24)
         }
+    }
+
+    /// Home says whom Talk speaks to: another chat opened on the phone shows there without waiting.
+    @Test func homeNamesTheChatOpenOnThePhoneAtOnce() async throws {
+        let shop = try Workshop(glasses: glasses, voice: FakeVoice(), quiet: true, pace: HandsFree.Pace())
+        defer { shop.handsFree.close() }
+        try await eventually("Home shows") { glasses.shown?.aside == "to any bot" }
+        shop.model.path = [Workshop.docs]
+        try await eventually("it names docs") { glasses.shown?.aside == "to docs" }
     }
 }
 
