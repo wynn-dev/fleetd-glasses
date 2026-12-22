@@ -71,7 +71,10 @@ import Testing
 
     @Test func longNamesRunDownThePageAndDatesDoNot() {
         #expect(bars(["Longer opening hours", "Oat milk by default", "More seats outside", "Loyalty card"]).runsDown)
+        #expect(bars(["Longer opening hours", "Oat milk by default", "More seats outside"]).runsDown)
         #expect(!bars(["Mon", "Tue", "Wed"]).runsDown)
+        #expect(!bars(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]).runsDown)
+        #expect(!bars(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]).runsDown)
         #expect(!bars((1...31).map { "December \($0)" }).runsDown)
         #expect(bars(["Mon", "Tue"], sideways: true).runsDown)
         #expect(!bars(["Mon", "Tue"], [1, -2], sideways: true).runsDown)
@@ -79,6 +82,7 @@ import Testing
 
     @Test func anAxisLabelsOnlyWhatItHasRoomFor() {
         #expect(bars(["A", "B", "C"]).ticks() == [0, 1, 2])
+        #expect(bars(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]).ticks().count == 7)
         #expect(bars((1...400).map(String.init)).ticks().count <= 5)
         #expect(bars((1...30).map { "December \($0)" }).ticks().count <= 3)
     }
