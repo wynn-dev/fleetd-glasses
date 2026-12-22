@@ -299,6 +299,21 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         #expect(CommandParser.parse("Merge now", context: context) == .answer(.option(0)))
     }
 
+    @Test(arguments: [
+        Case("Full run three at a time", .answer(.option(2))),
+        Case("Full, run 3 at a time", .answer(.option(2))),
+        Case("Run three at a time", .answer(.option(2))),
+        Case("Full", .answer(.option(1))),
+        Case("Option three", .answer(.option(2))),
+    ])
+    func aNumberSaidOrWrittenMatchesTheOptionEitherWay(_ row: Case) {
+        // A recognizer writes "three" or "3" as it likes; the option may say either.
+        let context = VoiceContext(pendingAsk: .choice(["Lean", "Full", "Full, run 3 at a time"]))
+        #expect(CommandParser.parse(row.said, context: context) == row.intent)
+        let spelled = VoiceContext(pendingAsk: .choice(["Lean", "Full", "Full, run three at a time"]))
+        #expect(CommandParser.parse(row.said, context: spelled) == row.intent)
+    }
+
     @Test func anOptionOutranksACommandOnlyWhenSaidExactly() {
         let context = VoiceContext(pendingAsk: .choice(["Cancel", "Cancel the release and tell the team", "Status"]))
         #expect(CommandParser.parse("Cancel", context: context) == .answer(.option(0)))

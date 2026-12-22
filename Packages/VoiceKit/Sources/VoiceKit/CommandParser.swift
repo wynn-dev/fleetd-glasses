@@ -61,14 +61,17 @@ public enum CommandParser {
 
     /// "Option two", "the second one", "2", "the last one", or an option's exact words.
     private static func pickedOption(_ said: [String], _ options: [String]) -> VoiceIntent? {
-        let key = said.joined()
-        if let index = options.firstIndex(where: { Words.key($0) == key }) { return .answer(.option(index)) }
+        let key = said.map(numeral).joined()
+        if let index = options.firstIndex(where: { Words.texts($0).map(numeral).joined() == key }) { return .answer(.option(index)) }
         guard let number = pickedNumber(said) else { return nil }
         if number == lastOption { return options.isEmpty ? nil : .answer(.option(options.count - 1)) }
         return number <= options.count ? .answer(.option(number - 1)) : .noSuchOption(number)
     }
 
     private static let lastOption = 0
+
+    /// A number as digits, said or written: a recognizer writes "three" where the option says "3", and the other way.
+    private static func numeral(_ word: String) -> String { cardinals[word].map(String.init) ?? word }
 
     private static let cardinals: [String: Int] = [
         "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -190,8 +193,8 @@ public enum CommandParser {
         guard !said.contains(where: negators.contains) else { return nil }
         let matches = options.indices.filter { index in
             if negates(options[index]) { return false }
-            let words = Words.texts(options[index]).map(singular)
-            return spoken.allSatisfy { word in words.contains { Words.soundsLike(singular(word), $0, minimumLength: 5) } }
+            let words = Words.texts(options[index]).map { singular(numeral($0)) }
+            return spoken.allSatisfy { word in words.contains { Words.soundsLike(singular(numeral(word)), $0, minimumLength: 5) } }
         }
         return matches.count == 1 ? matches[0] : nil
     }
