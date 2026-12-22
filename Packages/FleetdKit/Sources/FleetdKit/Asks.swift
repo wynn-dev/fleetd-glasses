@@ -109,14 +109,15 @@ extension ChatMessage {
     /// None beside a card with options, which is what's asked then.
     var questionsInWords: Set<Int> {
         guard author == "lead", isFinal, history == nil, item == nil else { return [] }
-        func asks(_ words: String) -> Bool { words.contains(/\?+["'”’)\]*_]*(\s|$)/) }
+        func asks(_ words: String) -> Bool { words.contains(/\?+["'”’)\]*_`]*(\s|$)/) }
         guard let parts, !parts.isEmpty else { return asks(text) ? [0] : [] }
         if parts.contains(where: { if case .ask? = $0.block { true } else { false } }) { return [] }
         return Set(parts.indices.filter { parts[$0].block == nil && parts[$0].reply != "info" && (parts[$0].reply == "ask" || asks(words(of: parts[$0]))) })
     }
 
-    /// What it says, as bubbles: words, ask cards and pictures, in order. While it streams, or without parts, its text
-    /// is one bubble.
+    /// What it says, as bubbles: words, ask cards and pictures, in order. While it streams its text is
+    /// split as the hub will (`Streamed`); without parts it is one bubble, a reply's its own words, its quote shown apart
+    /// (`reply`).
     public var bubbles: [Bubble] {
         var out: [Bubble] = []
         if let parts, !parts.isEmpty, isFinal {
@@ -128,17 +129,19 @@ extension ChatMessage {
                 case .ask(let question, let options)?:
                     out.append(.ask(question: question, options: options, part: index, dismissed: part.dismissed == true))
                 case .image(let id)?:
-                    out.append(.image(attachmentId: id))
+                    out.append(.image(attachmentId: id, part: index))
                 case .other(let kind)?:
-                    out.append(.unshown(kind: kind))
+                    out.append(.unshown(kind: kind, part: index))
                 }
             }
+        } else if !isFinal {
+            for (index, words) in Streamed.bubbles(of: Self.unmarked(text)).enumerated() where !words.isEmpty { out.append(.words(words, part: index)) }
         } else {
-            let words = isFinal ? text : Self.unmarked(text)
-            if !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.words(words.trimmingCharacters(in: .whitespacesAndNewlines), part: 0)) }
+            let words = ownWords.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty { out.append(.words(words, part: 0)) }
         }
         for attachment in attachments ?? [] {
-            out.append(attachment.isImage ? .image(attachmentId: attachment.attachmentId) : .file(attachment))
+            out.append(attachment.isImage ? .image(attachmentId: attachment.attachmentId, part: nil) : .file(attachment))
         }
         return out
     }
@@ -153,8 +156,18 @@ extension ChatMessage {
 public enum Bubble: Equatable, Sendable {
     case words(String, part: Int)
     case ask(question: String, options: [String], part: Int, dismissed: Bool)
-    case image(attachmentId: String)
+    /// No part for one sent beside the words.
+    case image(attachmentId: String, part: Int?)
     case file(AttachmentRef)
     /// A card this app doesn't draw (a chart, a diff): the desktop shows it.
-    case unshown(kind: String)
+    case unshown(kind: String, part: Int)
+
+    /// Where it is in its message's `parts`: what a reply names. `nil` for a picture or file sent beside the words.
+    public var part: Int? {
+        switch self {
+        case .words(_, let part), .ask(_, _, let part, _), .unshown(_, let part): part
+        case .image(_, let part): part
+        case .file: nil
+        }
+    }
 }

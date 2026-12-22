@@ -72,7 +72,14 @@ func history() throws -> ChatHistoryOutput {
     }
 
     @Test func showsAttachmentsAfterTheWords() throws {
-        #expect(try history().messages[1].bubbles == [.words("Here's the shelf", part: 0), .image(attachmentId: "att1")])
+        #expect(try history().messages[1].bubbles == [.words("Here's the shelf", part: 0), .image(attachmentId: "att1", part: nil)])
+    }
+
+    @Test func aPictureOrCardAfterAQuestionIsItsOwnPart() throws {
+        let json = #"{"messageId":"m1","projectRef":{"machineId":"devbox","projectId":"bakery"},"seq":1,"author":"lead","state":"final","text":"Which oven?","createdAt":"2026-10-28T12:00:00Z","parts":[{"start":0,"end":11,"block":{"v":1,"kind":"ask","question":"Which oven?","options":["Left","Right"]}},{"start":11,"end":11,"block":{"v":1,"kind":"image","attachmentId":"att1"}},{"start":11,"end":11,"block":{"v":1,"kind":"chart"}}],"attachments":[{"attachmentId":"att2","name":"Oven.jpg","mime":"image/jpeg","bytes":1}]}"#
+        let message = try JSONDecoder().decode(ChatMessage.self, from: Data(json.utf8))
+        // A reply to the picture must not name, and so answer, the question.
+        #expect(message.bubbles.map(\.part) == [0, 1, 2, nil])
     }
 
     @Test func dropsTheAnswerMarksFromStreamedWords() {

@@ -19,7 +19,13 @@ final class AppModel {
     private(set) var workspace: Workspace?
     var pairing: PairingState = .idle
     /// The bots list's navigation: the chat on screen, when one is.
-    var path: [ProjectRef] = []
+    var path: [ProjectRef] = [] {
+        // Its kept messages are in place before its first frame.
+        didSet { if let ref = path.last, ref != oldValue.last { workspace?.restore(ref) } }
+    }
+    /// The workspace has been out of reach long enough to say so: a link that comes right back, as one does after each
+    /// return to the app, isn't worth a word.
+    private(set) var away = false
 
     /// The hands-free loop of the paired workspace: what is said, what the leads say back, confirmations on the
     /// glasses. A new one for each workspace.
@@ -101,8 +107,18 @@ final class AppModel {
         glasses.reopen()
     }
 
+    /// The app leaves the screen: what was written is kept before it may be ended.
+    func rest() { workspace?.settle() }
+
+    /// Follows the workspace's link, as `away`.
+    func watchLink() async {
+        guard let workspace, workspace.phase != .live else { return away = false }
+        try? await Task.sleep(for: .seconds(2))
+        if !Task.isCancelled { away = true }
+    }
+
     private func connect(_ paired: PairedWorkspace) {
-        let workspace = Workspace.connect(paired)
+        let workspace = Workspace.connect(paired, store: ChatStore(hub: paired.hub))
         workspace.onLeadMessage = { [weak self] bot, message in self?.handsFree.announce(message, from: bot) }
         self.workspace = workspace
         handsFree.close()

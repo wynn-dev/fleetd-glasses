@@ -340,7 +340,10 @@ public struct ChatMessageEventData: Decodable, Sendable {
     public let seq: Int
     public let author: String
     public let state: String
-    public let message: ChatMessage?
+    let whole: HubMessage?
+    public var message: ChatMessage? { whole?.message }
+
+    private enum CodingKeys: String, CodingKey { case projectRef, messageId, seq, author, state, whole = "message" }
 }
 
 /// A refusal or failure from the hub, in its own words.
@@ -365,4 +368,6 @@ public enum Timestamp {
         if let date = try? Date(text, strategy: .iso8601) { return date }
         return try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text)
     }
+
+    static func string(_ date: Date) -> String { Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(date) }
 }

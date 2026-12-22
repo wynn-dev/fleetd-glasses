@@ -208,10 +208,10 @@ private extension GlassesScreen.Icon {
     }
 }
 
-/// The chat's view of the glasses: what their display shows now, under the title, folding to one line.
+/// The chat's view of the glasses: one line under the title, opening to what their display shows now.
 struct GlassesPane: View {
     let glasses: GlassesLink
-    @AppStorage("glasses.pane.open") private var open = true
+    @AppStorage("glasses.preview.open") private var open = false
 
     var body: some View {
         if let screen = glasses.shown, glasses.status != .unavailable, glasses.hasDisplay {
@@ -226,6 +226,7 @@ struct GlassesPane: View {
                         Text(glasses.status.isConnected ? "On your glasses" : "For your glasses")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.secondary)
+                            .lineLimit(1)
                         if !open {
                             Text(screen.heading ?? screen.caption ?? "Home")
                                 .font(.caption)
@@ -238,6 +239,8 @@ struct GlassesPane: View {
                             .foregroundStyle(Theme.tertiary)
                     }
                     .contentShape(.rect)
+                    // Chrome, like the title above it: the room is the chat's.
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(open ? "Hide the glasses preview" : "Show the glasses preview")
@@ -247,20 +250,10 @@ struct GlassesPane: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.top, 6)
-            .padding(.bottom, 10)
-            // Opaque up through the bar above it, with a short fade below it: the chat slides under the preview
-            // instead of showing through it, or blurred behind the title and the glasses chip.
-            .background(alignment: .bottom) {
-                Theme.thread
-                    .ignoresSafeArea(edges: .top)
-                    .overlay(alignment: .bottom) {
-                        LinearGradient(colors: [Theme.thread, Theme.thread.opacity(0)], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 14)
-                            .offset(y: 14)
-                            .allowsHitTesting(false)
-                    }
-            }
+            .padding(.vertical, 10)
+            .glassEffect(.regular, in: .rect(cornerRadius: 20, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
         }
     }
 }

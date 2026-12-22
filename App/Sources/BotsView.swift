@@ -57,6 +57,7 @@ struct BotsView: View {
             }
         }
         .navigationTitle(workspace.paired.hubName)
+        .navigationSubtitle(workspace.loaded && model.away ? "Connecting…" : "")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 GlassesChip(glasses: model.glasses)
@@ -83,7 +84,7 @@ struct BotsView: View {
         }
     }
 
-    /// Why the bots may be out of date, while they are.
+    /// Why the bots aren't here yet.
     private var phaseLine: String? {
         switch workspace.phase {
         case .retrying(let reason): "\(reason). Reconnecting…"
@@ -95,13 +96,6 @@ struct BotsView: View {
 
     private var list: some View {
         List {
-            if let phaseLine {
-                Label(phaseLine, systemImage: "wifi.exclamationmark")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.secondary)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
             if !waiting.isEmpty {
                 Section {
                     ForEach(waiting) { row($0) }
