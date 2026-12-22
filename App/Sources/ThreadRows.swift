@@ -144,6 +144,8 @@ struct MessageRow: View, Equatable {
         VStack(alignment: mine ? .trailing : .leading, spacing: ThreadRow.tight) {
             if case .approval(let approval)? = message.item {
                 AskRecord(approval: approval, waitingOn: row.open["\(message.messageId)#0"])
+            } else if message.artifact?.ref != nil {
+                MessageReport(message: message, workspace: workspace)
             } else if message.author == "system" {
                 Text(message.text)
                     .font(.footnote)
@@ -172,7 +174,7 @@ struct MessageRow: View, Equatable {
             let reply = message.author == "lead" && message.isFinal ? Reply(to: ChatReplyTo(messageId: message.messageId, part: bubble.part ?? 0), quote: bubble.quote) : nil
             MessageBubble(message: message, bubble: bubble, workspace: workspace, open: row.open, answers: row.answers)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    RoundedRectangle(cornerRadius: bubble.corner, style: .continuous)
                         .fill(Theme.label.opacity(lit != nil && lit == bubble.part ?? 0 ? 0.14 : 0))
                         .animation(.easeInOut(duration: 0.3), value: lit)
                         .allowsHitTesting(false)
@@ -180,7 +182,7 @@ struct MessageRow: View, Equatable {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(RowRoot.space)) } action: { frame in
                     if let part = bubble.part { actions.placed(message.rowId, part, frame) }
                 }
-                .contentShape(.contextMenuPreview, .rect(cornerRadius: 20, style: .continuous))
+                .contentShape(.contextMenuPreview, .rect(cornerRadius: bubble.corner, style: .continuous))
                 .contextMenu { menu(for: bubble, reply: reply) }
                 .modifier(SwipeToReply(reply: reply.map { reply in { actions.reply(reply) } }))
         }
@@ -210,7 +212,7 @@ private extension Bubble {
         case .ask(let question, _, _, _): Reply.quote(of: question)
         case .image: "Photo"
         case .file(let file): file.name
-        case .unshown(let kind, _): kind.capitalized
+        case .card(let card, _): Reply.quote(of: card.summary)
         }
     }
 
@@ -218,7 +220,17 @@ private extension Bubble {
         switch self {
         case .words(let words, _): words
         case .ask(let question, _, _, _): question
-        case .image, .file, .unshown: nil
+        case .image, .file, .card: nil
+        }
+    }
+
+    /// How round it is drawn: a card, or code or a table on its own, less than words.
+    var corner: CGFloat {
+        switch self {
+        case .words(let words, _): words.hasPrefix("```") || words.hasPrefix("|") ? MessageLayout.cardCorner : 20
+        case .file, .card: MessageLayout.cardCorner
+        case .image: 18
+        case .ask: 20
         }
     }
 }
@@ -369,7 +381,8 @@ struct Inset: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        // The same offer as it was measured with, so words are laid out once.
+        subviews.first?.place(at: bounds.origin, proposal: offered(proposal))
     }
 }
 

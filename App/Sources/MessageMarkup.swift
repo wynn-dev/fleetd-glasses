@@ -16,7 +16,7 @@ struct MarkupBubble: View {
             ForEach(Array(Self.sections(markup.blocks, streaming: streaming).enumerated()), id: \.offset) { _, section in
                 switch section {
                 case .prose(let blocks):
-                    Narrowed(by: 32) { ProseView(blocks: blocks).equatable().bubble(mine: false) }
+                    Inset(32) { ProseView(blocks: blocks).equatable().bubble(mine: false) }
                 case .code(let language, let code):
                     CodeCard(language: language, code: code)
                 case .table(let header, let rows):
