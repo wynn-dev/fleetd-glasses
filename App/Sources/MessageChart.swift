@@ -165,21 +165,18 @@ private struct ChartPlot: View {
         .chartYScale(domain: .automatic(includesZero: chart.form != .line))
         .chartXAxis {
             AxisMarks(values: ticks.map(Double.init)) { value in
-                AxisValueLabel(anchor: anchor(value.index, of: ticks), collisionResolution: .disabled) {
-                    if let at = value.as(Double.self), chart.x.indices.contains(Int(at)) {
-                        Text(chart.x[Int(at)]).font(.caption2).foregroundStyle(Theme.secondary).lineLimit(1)
-                    }
-                }
+                // Plain words: a view in each label costs more than all the marks.
+                AxisValueLabel(value.as(Double.self).flatMap { chart.x.indices.contains(Int($0)) ? chart.x[Int($0)] : nil } ?? "", anchor: anchor(value.index, of: ticks), collisionResolution: .disabled)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.secondary)
             }
         }
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.separator)
-                AxisValueLabel {
-                    if let number = value.as(Double.self) {
-                        Text(number.formatted(.number.notation(.compactName).locale(Locale(identifier: "en_US")))).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
-                    }
-                }
+                AxisValueLabel(value.as(Double.self).map { $0.formatted(.number.notation(.compactName).locale(Locale(identifier: "en_US"))) } ?? "")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.secondary)
             }
         }
         .chartOverlay { proxy in
