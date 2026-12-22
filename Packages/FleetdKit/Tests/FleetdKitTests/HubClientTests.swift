@@ -127,6 +127,12 @@ struct Frames {
         #expect(await answer == .failure(HubError(code: "invalid_input", message: "text is required", fix: "Send some words.")))
     }
 
+    @Test func aCallNeverAnsweredSaysSoInPlainWords() async throws {
+        var frames = Frames(client)
+        _ = try await live(&frames)
+        #expect(await client.call("chat_history", .object([:]), timeout: .milliseconds(20)) == .failure(HubError(code: "timeout", message: "The workspace didn't answer in time.")))
+    }
+
     @Test func asksForTheOpenChatsWords() async throws {
         var frames = Frames(client)
         let link = try await live(&frames)

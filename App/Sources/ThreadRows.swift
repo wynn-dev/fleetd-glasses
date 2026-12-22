@@ -105,6 +105,8 @@ enum ThreadTime {
     let reply: (Reply) -> Void
     /// Goes to the message a quote is of.
     let show: (ChatReplyTo) -> Void
+    /// Tells where a bubble is in its row, by its part.
+    var placed: (String, Int, CGRect) -> Void = { _, _, _ in }
     let retry: (String) -> Void
     let discard: (String) -> Void
 }
@@ -175,6 +177,9 @@ struct MessageRow: View, Equatable {
                         .animation(.easeInOut(duration: 0.3), value: lit)
                         .allowsHitTesting(false)
                 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(RowRoot.space)) } action: { frame in
+                    if let part = bubble.part { actions.placed(message.rowId, part, frame) }
+                }
                 .contentShape(.contextMenuPreview, .rect(cornerRadius: 20, style: .continuous))
                 .contextMenu { menu(for: bubble, reply: reply) }
                 .modifier(SwipeToReply(reply: reply.map { reply in { actions.reply(reply) } }))
@@ -205,7 +210,7 @@ private extension Bubble {
         case .ask(let question, _, _, _): Reply.quote(of: question)
         case .image: "Photo"
         case .file(let file): file.name
-        case .unshown(let kind): kind.capitalized
+        case .unshown(let kind, _): kind.capitalized
         }
     }
 

@@ -144,6 +144,9 @@ public struct OutgoingMessage: Identifiable, Equatable, Sendable {
     public var waiting = false
     /// The workspace may have it already (it never answered): asked again, under the same id, on the next connection.
     var unanswered = false
+    /// For words from the glasses: the questions open when the person said them, or said yes to them. One asked since
+    /// isn't answered by them. `nil` for what was written on the phone.
+    var answering: Set<String>?
     /// Photos the workspace already took, by the photo's id.
     var uploaded: [String: String] = [:]
 

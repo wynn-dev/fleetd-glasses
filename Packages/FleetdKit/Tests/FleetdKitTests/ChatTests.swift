@@ -205,7 +205,45 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         #expect(hub.calls("chat_history").last?["waiting"] == .bool(true))
     }
 
+    @Test func anApprovalSettledWhileAwayIsntAskedAnyMore() async throws {
+        let workspace = launch()
+        let approval = message(2, more: #","item":{"kind":"command_approval","requestId":"R1","machineId":"devbox","state":"open","gated":{"argv":["./deploy.sh"],"class":"prod_write","reason":"Deploy","cwd":"/srv","timeoutSec":60}}"#)
+        hub.answer("chat_history", page([message(1), approval, message(3)]))
+        hub.answer("chat_history", page([approval]))
+        await workspace.open(bakery)
+        #expect(workspace.openAsks(bakery).map(\.messageId) == ["m2"])
+        // Denied on the desktop meanwhile: the workspace leaves it out, and the next one after it comes instead.
+        hub.answer("chat_history", page([message(1), message(3)]))
+        hub.answer("chat_history", page([]))
+        hub.answer("chat_history", page([message(3)]))
+        workspace.apply(snapshot(lastSeqs: [bakery: 3]))
+        try await until("it is gone") { workspace.openAsks(bakery).isEmpty }
+        #expect(seqs(workspace) == [1, 3])
+        workspace.settle()
+        let again = launch()
+        again.restore(bakery)
+        #expect(seqs(again) == [1, 3])
+    }
+
     // MARK: Paging
+
+    @Test func dismissingAQuestionFurtherBackSkipsNothing() async throws {
+        let workspace = launch()
+        func asked(_ more: String = "") -> String {
+            message(30, "lead", "Which oven?", more: #","parts":[{"start":0,"end":11,"block":{"v":1,"kind":"ask","question":"Which oven?","options":["Left","Right"]}\#(more)}]"#)
+        }
+        hub.answer("chat_history", page(41...100, more: true))
+        hub.answer("chat_history", page([asked()]))
+        await workspace.open(bakery)
+        #expect(workspace.openAsks(bakery).map(\.messageId) == ["m30"])
+        workspace.apply(arrives(asked(#","dismissed":true"#)))
+        #expect(workspace.openAsks(bakery).isEmpty)
+        #expect(seqs(workspace) == Array(41...100))
+        hub.answer("chat_history", page(1...40))
+        await workspace.loadOlder(bakery)
+        #expect(hub.calls("chat_history").last?["before"] == .number(41))
+        #expect(seqs(workspace) == Array(1...100))
+    }
 
     @Test func olderMessagesGoInFrontAndStopAtTheFirst() async throws {
         let workspace = launch()
@@ -416,6 +454,7 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         // The app was ended meanwhile: they are there, and go under the ids they had.
         let again = launch(ids: "new")
         #expect(again.chats[bakery]?.outgoing.map(\.text) == ["One", "Two"])
+        for _ in 0..<4 { hub.answer("chat_history", page([])) }
         hub.answer("chat_send", sent(1, "id-1", "One"))
         hub.answer("chat_send", sent(2, "id-2", "Two"))
         again.apply(snapshot(lastSeqs: [bakery: 0]))
@@ -424,6 +463,53 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         #expect(texts(again) == ["One", "Two"])
         again.settle()
         #expect(launch().chats[bakery]?.outgoing.isEmpty ?? true)
+    }
+
+    private func question(_ seq: Int) -> String {
+        message(seq, "lead", "Which oven?", more: #","parts":[{"start":0,"end":11,"block":{"v":1,"kind":"ask","question":"Which oven?","options":["Left","Right"]}}]"#)
+    }
+
+    @Test(arguments: [true, false]) func whatWasSaidOfflineAnswersNoQuestionThatCameMeanwhile(open: Bool) async throws {
+        let first = launch()
+        hub.answer("chat_history", page([message(1)]))
+        hub.answer("chat_history", page([]))
+        await first.open(bakery)
+        hub.fail("chat_send", offline)
+        #expect(await first.send("Turn it off", to: bakery)?.contains("Not connected") == true)
+        first.settle()
+        // Its chat may be open or not when the link comes back, and the app started again.
+        let workspace = open ? first : launch(ids: "new")
+        for _ in 0..<(open ? 2 : 1) {
+            hub.answer("chat_history", page([message(1), question(2)]))
+            hub.answer("chat_history", page([question(2)]))
+        }
+        workspace.apply(snapshot(lastSeqs: [bakery: 1]))
+        try await until("it is held") { workspace.chats[bakery]?.outgoing.first?.failure != nil }
+        #expect(workspace.openAsks(bakery).map(\.messageId) == ["m2"])
+        #expect(hub.calls("chat_send").count == 1, "no one said yes to answering it")
+        // The person's own tap sends it.
+        hub.answer("chat_send", sent(3, "id-1", "Turn it off"))
+        await workspace.retry("id-1", to: bakery)
+        #expect(hub.calls("chat_send").count == 2)
+        #expect(workspace.chats[bakery]?.outgoing.isEmpty == true && workspace.openAsks(bakery).isEmpty)
+    }
+
+    @Test func whatWasSaidOfflineGoesWhenNothingNewIsAsked() async throws {
+        let workspace = launch()
+        hub.answer("chat_history", page([question(1)]))
+        hub.answer("chat_history", page([question(1)]))
+        await workspace.open(bakery)
+        // Said yes to: this answers the question that is there.
+        hub.fail("chat_send", offline)
+        _ = await workspace.send("The left one", to: bakery)
+        for _ in 0..<2 {
+            hub.answer("chat_history", page([question(1), message(2)]))
+            hub.answer("chat_history", page([question(1)]))
+        }
+        hub.answer("chat_send", sent(3, "id-1", "The left one"))
+        workspace.apply(snapshot(lastSeqs: [bakery: 2], needing: [bakery]))
+        try await until("it went") { workspace.chats[bakery]?.outgoing.isEmpty == true }
+        #expect(texts(workspace).last == "The left one")
     }
 
     @Test func aMessageCutOffAndEchoedIsThereOnce() async throws {
@@ -442,6 +528,7 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
         let workspace = launch()
         hub.fail("chat_send", HubError(code: "timeout", message: "The workspace didn't answer."))
         #expect(await workspace.send("One", to: bakery) == "The workspace didn't answer.")
+        for _ in 0..<2 { hub.answer("chat_history", page([])) }
         hub.answer("chat_send", sent(1, "id-1", "One"))
         workspace.apply(snapshot(lastSeqs: [bakery: 0]))
         try await until("it went") { workspace.chats[bakery]?.outgoing.isEmpty == true }

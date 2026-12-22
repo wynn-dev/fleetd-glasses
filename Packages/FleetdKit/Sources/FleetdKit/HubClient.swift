@@ -154,7 +154,7 @@ public actor HubClient: HubCalling {
         let timer = Task { [weak self] in
             try? await Task.sleep(for: timeout)
             if !Task.isCancelled {
-                await self?.settle(id, .failure(HubError(code: "timeout", message: "The workspace didn't answer \(tool) in time.")))
+                await self?.settle(id, .failure(HubError(code: "timeout", message: "The workspace didn't answer in time.")))
             }
         }
         defer { timer.cancel() }

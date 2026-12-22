@@ -99,11 +99,12 @@ public struct ChatLog: Equatable, Sendable {
     }
 
     /// Puts a message in its place, unless the copy held is newer: a page read while it changed arrives late. Whether
-    /// it went in.
+    /// it went in. One told of `live` from before the loaded pages doesn't: what lies between is still to be read.
     @discardableResult
-    mutating func upsert(_ message: ChatMessage, isNewer: (ChatMessage) -> Bool = { _ in true }) -> Bool {
+    mutating func upsert(_ message: ChatMessage, live: Bool = false, isNewer: (ChatMessage) -> Bool = { _ in true }) -> Bool {
         settle([message])
         if let at = waiting.firstIndex(where: { $0.messageId == message.messageId }) { waiting[at] = message }
+        if live, moreBefore, let first = messages.first, message.seq < first.seq { return false }
         // Almost always the newest, or right after it.
         if let at = messages.lastIndex(where: { $0.messageId == message.messageId }) {
             guard isNewer(messages[at]) else { return false }
@@ -264,10 +265,7 @@ public final class Workspace {
                 restore(ref)
                 if (chats[ref]?.messages.last?.seq ?? 0) < seen[ref] ?? 0 { await catchUp(ref, seen: seen[ref] ?? 0) }
                 // What it waits on the person for is there when its chat opens, however far back it was asked.
-                if bot(ref)?.chat?.needsYou == true, chats[ref]?.waitingRead != true, let waiting = await readWaiting(ref) {
-                    chats[ref]?.waiting = waiting
-                    chats[ref]?.waitingRead = true
-                }
+                if bot(ref)?.chat?.needsYou == true, chats[ref]?.waitingRead != true { await readAsks(ref) }
             }
         }
     }
@@ -323,7 +321,7 @@ public final class Workspace {
 
     private func take(_ arrived: HubMessage) {
         let message = arrived.message, ref = message.projectRef
-        if chats[ref] != nil, put(arrived), message.isFinal { keepPage(ref) }
+        if chats[ref] != nil, put(arrived, live: true), message.isFinal { keepPage(ref) }
         if message.author == "lead", message.isFinal, message.history == nil, !announced.contains(message.messageId) {
             announced.insert(message.messageId)
             if let bot = bot(ref) { onLeadMessage?(bot, message) }
@@ -332,11 +330,11 @@ public final class Workspace {
 
     /// Puts a message in its chat, unless the copy there is newer. Whether it went in.
     @discardableResult
-    private func put(_ arrived: HubMessage) -> Bool {
+    private func put(_ arrived: HubMessage, live: Bool = false) -> Bool {
         let message = arrived.message, ref = message.projectRef
         let held = raw[ref]?[message.messageId]
         let unsent = chats[ref]?.outgoing.count ?? 0
-        let went = chats[ref, default: ChatLog()].upsert(message) { old in
+        let went = chats[ref, default: ChatLog()].upsert(message, live: live) { old in
             if old.isFinal != message.isFinal { return message.isFinal }
             if !message.isFinal { return message.text.utf16.count >= old.text.utf16.count }
             guard let held, let before = HubMessage.changed(held), let now = HubMessage.changed(arrived.raw) else { return true }
@@ -420,22 +418,34 @@ public final class Workspace {
             setChatState(page.state)
             // Then what waits on a person further back than the page. Installed after the page, so what arrives live
             // meanwhile lands on the page and wins over these older copies (openAsks prefers the loaded messages).
-            if let waiting = await readWaiting(ref) {
-                chats[ref]?.waiting = waiting
-                chats[ref]?.waitingRead = true
-                // Asks behind the page that were answered while the link was down: read as they are now.
-                let first = page.page.first?.message.seq ?? 0
-                let open = Set(waiting.map(\.messageId))
-                for message in chats[ref]?.messages ?? [] where message.seq < first && !open.contains(message.messageId) && !OpenAsks.find(in: [message]).isEmpty {
-                    await fetch(ref, seq: message.seq)
-                }
-            }
+            await readAsks(ref)
         } catch {
             // Not connected: it reads by itself once the workspace is back.
             if error.isLinkDown { return }
             chats[ref, default: ChatLog()].loading = false
             chats[ref, default: ChatLog()].error = error.message
         }
+    }
+
+    /// Reads what waits on a person, and again the asks held that don't any more: settled while the link was down.
+    /// Whether it could.
+    @discardableResult
+    private func readAsks(_ ref: ProjectRef) async -> Bool {
+        let held = Set(openAsks(ref).map(\.messageId))
+        guard let waiting = await readWaiting(ref) else { return false }
+        chats[ref]?.waiting = waiting
+        chats[ref]?.waitingRead = true
+        let settled = held.subtracting(waiting.map(\.messageId)).intersection(openAsks(ref).map(\.messageId))
+        for message in chats[ref]?.messages ?? [] where settled.contains(message.messageId) {
+            guard let now = try? await hub.call("chat_history", ChatHistoryInput(projectRef: ref, after: message.seq - 1, limit: 1), as: ChatHistoryOutput.self) else { continue }
+            now.page.forEach(take)
+            // The workspace doesn't show a settled approval any more.
+            guard !now.messages.contains(where: { $0.messageId == message.messageId }) else { continue }
+            chats[ref]?.messages.removeAll { $0.messageId == message.messageId }
+            raw[ref]?[message.messageId] = nil
+            keepPage(ref)
+        }
+        return true
     }
 
     /// The newest page; further back too, when more was missed than a page holds.
@@ -539,9 +549,10 @@ public final class Workspace {
 
     /// Sends `text` (and a photo, first uploaded) to the bot's lead. It shows at once; a failure stays on it, to retry.
     /// Returns why this message didn't go, `nil` once it went: other messages failing meanwhile aren't its outcome.
+    /// For what is said to the glasses: it answers no question that comes before it goes, as no one said yes to that.
     @discardableResult
     public func send(_ text: String, photo: Photo? = nil, to ref: ProjectRef) async -> String? {
-        await deliver(add(Draft(text: text, photos: photo.map { [$0] } ?? []), to: ref), to: ref)
+        await deliver(add(Draft(text: text, photos: photo.map { [$0] } ?? []), answering: questions(ref), to: ref), to: ref)
     }
 
     /// Sends what was written, and clears it. Its row is there when this returns; the rest follows by itself.
@@ -552,10 +563,11 @@ public final class Workspace {
         Task { await deliver(id, to: ref) }
     }
 
-    /// Sends a failed message again.
+    /// Sends a failed message again: the person's own tap, so it may answer whatever is asked by now.
     public func retry(_ id: String, to ref: ProjectRef) async {
         change(id, in: ref) {
             $0.failure = nil
+            $0.answering = nil
             // The workspace may have let go of a photo no message used.
             $0.uploaded = [:]
         }
@@ -568,10 +580,12 @@ public final class Workspace {
         keepWritten(ref)
     }
 
-    private func add(_ draft: Draft, to ref: ProjectRef) -> String {
+    private func add(_ draft: Draft, answering: Set<String>? = nil, to ref: ProjectRef) -> String {
         restore(ref)
         let id = newId()
-        chats[ref, default: ChatLog()].outgoing.append(OutgoingMessage(id: id, text: draft.text, photos: draft.photos, reply: draft.reply))
+        var row = OutgoingMessage(id: id, text: draft.text, photos: draft.photos, reply: draft.reply)
+        row.answering = answering
+        chats[ref, default: ChatLog()].outgoing.append(row)
         keepWritten(ref)
         return id
     }
@@ -584,10 +598,10 @@ public final class Workspace {
     /// Sends one message once those before it went. Why it didn't go, if so.
     @discardableResult
     private func deliver(_ id: String, to ref: ProjectRef) async -> String? {
-        let before = sending[ref]
+        let before = sending[ref], written = connections
         let this = Task {
             await before?.value
-            await post(id, to: ref)
+            await post(id, to: ref, since: written)
         }
         sending[ref] = this
         await this.value
@@ -603,10 +617,30 @@ public final class Workspace {
         }
     }
 
-    private func post(_ id: String, to ref: ProjectRef) async {
+    /// The questions a plain message to a bot answers, as far as they are known here.
+    private func questions(_ ref: ProjectRef) -> Set<String> {
+        guard let log = chats[ref] else { return [] }
+        func mine(_ person: PersonRef?) -> Bool { person == nil || me == nil || person?.personId == me }
+        let cards = log.openAsks.filter { if case .question = $0.kind { mine($0.for) } else { false } }
+        return Set(cards.map(\.id) + log.questionsInWords.filter { mine($0.for) }.map(\.messageId))
+    }
+
+    /// Whether a bot asked something since: read from the workspace first when the link was down meanwhile.
+    private func askedMore(than answering: Set<String>, _ ref: ProjectRef, reading: Bool) async throws(HubError) -> Bool {
+        if reading {
+            let seen = bot(ref)?.chat?.lastSeq ?? .max
+            install(try await newestPage(ref), in: ref, seen: seen)
+            guard await readAsks(ref) else { throw HubError(code: phase == .live ? "timeout" : "disconnected", message: "The workspace didn't answer in time.") }
+        }
+        return !questions(ref).isSubset(of: answering)
+    }
+
+    /// `written`: the connection it was handed over on.
+    private func post(_ id: String, to ref: ProjectRef, since written: Int) async {
         // Settled, deleted, or sent by another try meanwhile.
         guard let row = chats[ref]?.outgoing.first(where: { $0.id == id }), row.failure == nil else { return }
         let connection = connections
+        let late = row.waiting || row.unanswered || written != connection
         change(id, in: ref) { $0.waiting = false }
         do {
             var attachments: [String] = []
@@ -621,6 +655,15 @@ public final class Workspace {
                 keep(photo.data, as: Self.imageKey(taken, Self.imageSide))
                 change(id, in: ref) { $0.uploaded[photo.id] = taken }
             }
+            if let answering = row.answering, try await askedMore(than: answering, ref, reading: late) {
+                change(id, in: ref) {
+                    $0.unanswered = false
+                    $0.failure = "A question came in first. Retry sends this as the answer."
+                }
+                return keepWritten(ref)
+            }
+            // The workspace had it already.
+            guard chats[ref]?.outgoing.contains(where: { $0.id == id }) == true else { return }
             let input = ChatSendInput(projectRef: ref, text: row.wire, clientRequestId: id, attachments: attachments.isEmpty ? nil : attachments, replyTo: row.reply?.to, tz: TimeZone.current.identifier)
             let sent = try await hub.call("chat_send", input, as: ChatSendOutput.self)
             take(sent.message)
@@ -630,7 +673,7 @@ public final class Workspace {
             if error.isLinkDown {
                 change(id, in: ref) { $0.waiting = true }
                 // The workspace came back while this try was failing: go again now.
-                if connection != connections { return await post(id, to: ref) }
+                if connection != connections { return await post(id, to: ref, since: connection) }
             } else {
                 change(id, in: ref) {
                     $0.waiting = false
@@ -673,7 +716,7 @@ public final class Workspace {
     }
 
     private func fetchMessage(_ ref: ProjectRef, id: String) async {
-        guard let seq = chats[ref]?.messages.first(where: { $0.messageId == id })?.seq else { return }
+        guard let seq = chats[ref]?.known.first(where: { $0.messageId == id })?.seq else { return }
         await fetch(ref, seq: seq)
     }
 

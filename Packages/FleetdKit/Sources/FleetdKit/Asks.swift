@@ -129,9 +129,9 @@ extension ChatMessage {
                 case .ask(let question, let options)?:
                     out.append(.ask(question: question, options: options, part: index, dismissed: part.dismissed == true))
                 case .image(let id)?:
-                    out.append(.image(attachmentId: id))
+                    out.append(.image(attachmentId: id, part: index))
                 case .other(let kind)?:
-                    out.append(.unshown(kind: kind))
+                    out.append(.unshown(kind: kind, part: index))
                 }
             }
         } else if !isFinal {
@@ -141,7 +141,7 @@ extension ChatMessage {
             if !words.isEmpty { out.append(.words(words, part: 0)) }
         }
         for attachment in attachments ?? [] {
-            out.append(attachment.isImage ? .image(attachmentId: attachment.attachmentId) : .file(attachment))
+            out.append(attachment.isImage ? .image(attachmentId: attachment.attachmentId, part: nil) : .file(attachment))
         }
         return out
     }
@@ -156,16 +156,18 @@ extension ChatMessage {
 public enum Bubble: Equatable, Sendable {
     case words(String, part: Int)
     case ask(question: String, options: [String], part: Int, dismissed: Bool)
-    case image(attachmentId: String)
+    /// No part for one sent beside the words.
+    case image(attachmentId: String, part: Int?)
     case file(AttachmentRef)
     /// A card this app doesn't draw (a chart, a diff): the desktop shows it.
-    case unshown(kind: String)
+    case unshown(kind: String, part: Int)
 
     /// Where it is in its message's `parts`: what a reply names. `nil` for a picture or file sent beside the words.
     public var part: Int? {
         switch self {
-        case .words(_, let part), .ask(_, _, let part, _): part
-        case .image, .file, .unshown: nil
+        case .words(_, let part), .ask(_, _, let part, _), .unshown(_, let part): part
+        case .image(_, let part): part
+        case .file: nil
         }
     }
 }

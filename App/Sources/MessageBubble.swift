@@ -20,7 +20,7 @@ struct MessageBubble: View {
             Inset(mine ? 0 : 32) { WordsBubble(words: words, mine: mine) }
         case .ask(let question, let options, let part, let dismissed):
             AskRecord(question: question, options: options, waitingOn: open["\(message.messageId)#\(part)"], dismissed: dismissed, answer: answers["\(message.messageId)#\(part)"])
-        case .image(let attachmentId):
+        case .image(let attachmentId, _):
             RemoteImage(workspace: workspace, ref: message.projectRef, attachmentId: attachmentId)
         case .file(let attachment):
             Label(attachment.name, systemImage: "doc")
@@ -29,7 +29,7 @@ struct MessageBubble: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(Theme.bubble, in: .rect(cornerRadius: 18, style: .continuous))
-        case .unshown(let kind):
+        case .unshown(let kind, _):
             Label("A \(kind) card: open it on the desktop", systemImage: "rectangle.on.rectangle")
                 .font(.footnote)
                 .foregroundStyle(Theme.tertiary)

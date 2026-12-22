@@ -192,6 +192,133 @@ private func message(_ n: Int, _ author: String = "lead", _ text: String? = nil,
     }
 }
 
+extension ThreadScrollTests {
+    /// The bubble a quote is of, near the end of a message taller than the screen.
+    @Test func aQuoteOfALaterBubbleBringsThatBubbleToTheScreen() throws {
+        let words = String(repeating: "The bread is out at seven and the counter opens at eight. ", count: 6), length = words.utf16.count
+        let parts = (0..<12).map { #"{"start":\#($0 * length),"end":\#(($0 + 1) * length)}"# }.joined(separator: ",")
+        let long = try JSONDecoder().decode(ChatMessage.self, from: Data(#"{"messageId":"m30","projectRef":{"machineId":"devbox","projectId":"cafe"},"seq":30,"author":"lead","state":"final","text":"\#(String(repeating: words, count: 12))","createdAt":"2026-10-28T12:00:00Z","parts":[\#(parts)]}"#.utf8))
+        let workspace = Workspace(paired: PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme"), hub: FakeHub())
+        let bench = try Bench(messages(1...60))
+        let thread = bench.thread
+        var places: [Int: CGRect] = [:]
+        let actions = ThreadActions(reply: { _ in }, show: { _ in }, placed: { row, part, frame in
+            places[part] = frame
+            thread.placed(part, of: row, at: frame)
+        }, retry: { _ in }, discard: { _ in })
+        thread.content = { row, _ in AnyView(MessageRow(row: row, message: row.message!, workspace: workspace, lit: nil, actions: actions)) }
+        bench.show(messages(1...29) + [long] + messages(31...61))
+        thread.show("m30", part: 10)
+        let row = try #require(bench.top("m30")), bubble = try #require(places[10])
+        #expect(bubble.minY > 800, "well below the row's start")
+        #expect(abs(row + bubble.midY - 410) < 4, "between the bars")
+    }
+
+    @Test func aQuoteOfTheNewestMessagesStillFollows() throws {
+        let bench = try Bench(messages(1...60))
+        bench.thread.show("m59")
+        #expect(bench.thread.place.atEnd)
+        bench.show(messages(1...61))
+        #expect(bench.bottom("m61") == 720)
+    }
+}
+
+/// A chat as it is on screen, over a workspace with messages 1 to 100 of which this phone kept the last 60.
+@MainActor private final class Reader {
+    let hub: FakeHub
+    let workspace: Workspace
+    private let window: UIWindow
+    private let root = FileManager.default.temporaryDirectory.appending(path: "reader-\(UUID().uuidString)")
+
+    nonisolated private static func said(_ n: Int, _ author: String = "lead", _ text: String? = nil) -> [String: Any] {
+        ["messageId": "m\(n)", "projectRef": ["machineId": "devbox", "projectId": "cafe"], "seq": n, "author": author, "state": "final", "text": text ?? "Message \(n)", "createdAt": "2026-10-28T12:00:00Z"]
+    }
+
+    init() async throws {
+        hub = FakeHub { tool, input in
+            switch tool {
+            case "chat_history":
+                let older = input["before"] != nil, waiting = input["waiting"] != nil
+                return ["messages": waiting ? [] : (older ? 1...40 : 41...100).map { Self.said($0) }, "moreBefore": !older && !waiting, "moreAfter": false, "state": ["projectRef": ["machineId": "devbox", "projectId": "cafe"], "lastSeq": 100, "leadWorking": false, "needsYou": false]]
+            case "chat_send":
+                guard case .string(let text)? = input["text"], case .string(let id)? = input["clientRequestId"] else { return nil }
+                return ["message": Self.said(text.hasSuffix("First") ? 101 : text.hasSuffix("Second") ? 102 : 103, "human", text).merging(text.hasPrefix(">") ? ["clientRequestId": "key_1:\(id)", "replyTo": ["messageId": "m60", "part": 0]] : ["clientRequestId": "key_1:\(id)"]) { $1 }]
+            default: return nil
+            }
+        }
+        let paired = PairedWorkspace(hub: "http://devbox:4790", key: "fld_example_key", hubName: "Acme")
+        let before = Workspace(paired: paired, hub: hub, store: ChatStore(hub: paired.hub, root: root))
+        await before.open(cafe)
+        before.settle()
+        workspace = Workspace(paired: paired, hub: hub, store: ChatStore(hub: paired.hub, root: root))
+        workspace.apply(.phase(.live))
+        workspace.restore(cafe)
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: ThreadView(workspace: workspace, ref: cafe, note: nil, reply: { _ in }))
+        window.isHidden = false
+        window.layoutIfNeeded()
+    }
+
+    var thread: ThreadController? {
+        func find(_ controller: UIViewController?) -> ThreadController? {
+            controller as? ThreadController ?? controller?.children.lazy.compactMap(find).first
+        }
+        return find(window.rootViewController)
+    }
+
+    var olderReads: Int { hub.calls("chat_history").filter { $0["before"] != nil }.count }
+
+    func toTop() throws {
+        let thread = try #require(thread)
+        thread.scroll.contentOffset.y = -thread.scroll.contentInset.top
+        thread.read()
+        window.layoutIfNeeded()
+    }
+}
+
+@MainActor @Suite(.serialized) struct ReaderTests {
+    @Test func aReaderAtTheTopBeforeTheChatIsReadGetsTheOlderMessages() async throws {
+        let reader = try await Reader()
+        try await eventually("the kept messages are there") { reader.thread?.rows.isEmpty == false }
+        try reader.toTop()
+        // What the phone kept is all there is until the workspace's own page comes, the same as it.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(reader.olderReads == 0)
+        await reader.workspace.open(cafe)
+        try await eventually("the older messages are read") { reader.workspace.chats[cafe]?.messages.first?.seq == 1 }
+    }
+
+    @Test func aReplyFromFurtherUpLeavesTheReaderThereAndAnythingElseGoesDown() async throws {
+        let reader = try await Reader()
+        await reader.workspace.open(cafe)
+        try await eventually("the messages are there") { reader.thread?.rows.isEmpty == false }
+        let thread = try #require(reader.thread)
+        let quoted = Reply(to: ChatReplyTo(messageId: "m60", part: 0), quote: "Message 60")
+
+        // At the newest message, a reply goes down with it.
+        try await eventually("it opens on the newest") { thread.place.atEnd }
+        reader.workspace.send(Draft(text: "First", reply: quoted), to: cafe)
+        try await eventually("the reply is there") { thread.rows.contains { $0.message?.ownWords == "First" } }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(thread.place.atEnd)
+
+        try reader.toTop()
+        try await eventually("the older messages are read") { reader.workspace.chats[cafe]?.messages.first?.seq == 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!thread.place.atEnd)
+        let row = "m45", before = try #require(thread.frame(of: row)).minY - thread.scroll.contentOffset.y
+        reader.workspace.send(Draft(text: "Second", reply: quoted), to: cafe)
+        try await eventually("the reply is there") { thread.rows.contains { $0.message?.ownWords == "Second" } }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(!thread.place.atEnd)
+        #expect(try abs(#require(thread.frame(of: row)).minY - thread.scroll.contentOffset.y - before) < 1, "nothing moved")
+
+        reader.workspace.send(Draft(text: "Third"), to: cafe)
+        try await eventually("any other message goes down") { thread.place.atEnd }
+    }
+}
+
 /// The field, and the draft it writes.
 @MainActor @Suite struct MessageFieldTests {
     @MainActor private final class Desk {

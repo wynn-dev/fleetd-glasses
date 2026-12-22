@@ -15,6 +15,8 @@ struct ThreadView: View {
     @State private var following = true
     /// Something came below while the reader was elsewhere.
     @State private var unseen = false
+    /// The reply last sent from further up, until the lead answers or the reader is at the end: the way there says it went.
+    @State private var replied: String?
     @State private var far = false
     @State private var nearTop = false
     @State private var lit: ChatReplyTo?
@@ -26,12 +28,14 @@ struct ThreadView: View {
         let log = log
         let rows = ThreadRow.rows(of: log, in: ref, me: workspace.me, note: note)
         let newest = rows.last { $0.message != nil }
+        let sent = replied.flatMap { id in rows.last { $0.id == id } }
+        let failed = if case .failed? = sent?.sending { true } else { false }
         GeometryReader { box in
             ThreadScroll(
                 rows: rows, lit: lit, insets: box.safeAreaInsets, scroller: scroller, content: content,
                 moved: { place in
                     // Told while the thread is laid out: SwiftUI hears of it after.
-                    Task { (following, far, nearTop) = (place.atEnd, place.far, place.nearTop); if place.atEnd { unseen = false } }
+                    Task { (following, far, nearTop) = (place.atEnd, place.far, place.nearTop); if place.atEnd { (unseen, replied) = (false, nil) } }
                 }
             )
             .overlay {
@@ -45,24 +49,28 @@ struct ThreadView: View {
             }
             .ignoresSafeArea()
         }
-        .task(id: Older(near: nearTop, first: log.messages.first?.messageId, live: workspace.phase == .live)) {
+        .task(id: Older(near: nearTop, first: log.messages.first?.messageId, live: workspace.phase == .live, loading: log.loading)) {
             guard nearTop, workspace.phase == .live, log.moreBefore, log.olderError == nil, !log.loading else { return }
             await workspace.loadOlder(ref)
         }
         .onChange(of: newest) { old, new in
             guard let old, let new, old.id != new.id else { return }
-            if new.sending != nil { return scroller.toEnd() }
-            if !following, new.message?.author != "human" { unseen = true }
+            // A reply from further up goes in below and leaves the reader there, to answer the next one too.
+            if new.sending != nil {
+                if following || new.message?.replyTo == nil { scroller.toEnd() } else { replied = new.id }
+            } else if !following, new.message?.author != "human" {
+                (unseen, replied) = (true, nil)
+            }
         }
         .overlay(alignment: .bottomTrailing) {
-            if far || unseen {
-                LatestButton(unseen: unseen) { scroller.toEnd() }
+            if far || unseen || sent != nil {
+                LatestButton(unseen: unseen || failed, sent: sent != nil && sent?.sending == nil) { scroller.toEnd() }
                     .padding(.trailing, 14)
                     .padding(.bottom, 10)
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
             }
         }
-        .animation(.smooth(duration: 0.2), value: far || unseen)
+        .animation(.smooth(duration: 0.2), value: far || unseen || sent != nil)
         .overlay {
             if rows.isEmpty { Blank(log: log, bot: workspace.bot(ref)?.title ?? "The bot") }
         }
@@ -78,7 +86,7 @@ struct ThreadView: View {
     }
 
     private struct Older: Equatable {
-        let near: Bool, first: String?, live: Bool
+        let near: Bool, first: String?, live: Bool, loading: Bool
     }
 
     private func content(_ row: ThreadRow, _ lit: ChatReplyTo?) -> AnyView {
@@ -96,6 +104,7 @@ struct ThreadView: View {
         ThreadActions(
             reply: reply,
             show: show,
+            placed: { [scroller] row, part, frame in scroller.placed(part, of: row, at: frame) },
             retry: { id in Task { await workspace.retry(id, to: ref) } },
             discard: { id in workspace.discard(id, from: ref) }
         )
@@ -107,7 +116,7 @@ struct ThreadView: View {
             guard await workspace.loadBack(to: to.messageId, in: ref), let row = log.messages.first(where: { $0.messageId == to.messageId })?.rowId else { return }
             // The rows just read are drawn first.
             await Task.yield()
-            scroller.show(row)
+            scroller.show(row, part: to.part)
             try? await Task.sleep(for: .milliseconds(250))
             lit = to
             try? await Task.sleep(for: .milliseconds(900))
@@ -159,14 +168,16 @@ private struct NoteLine: View {
     }
 }
 
-/// Back to the newest message, marked when there is something new there.
+/// Back to the newest message, marked when there is something new there, or a reply just sent.
 private struct LatestButton: View {
     let unseen: Bool
+    let sent: Bool
     let go: () -> Void
 
     var body: some View {
         Button(action: go) {
-            Image(systemName: "chevron.down")
+            Image(systemName: sent && !unseen ? "checkmark" : "chevron.down")
+                .contentTransition(.symbolEffect(.replace))
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Theme.label)
                 .frame(width: 44, height: 44)
@@ -180,9 +191,10 @@ private struct LatestButton: View {
                     }
                 }
                 .animation(.snappy(duration: 0.2), value: unseen)
+                .animation(.snappy(duration: 0.2), value: sent)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(unseen ? "New messages. Go to the latest" : "Go to the latest")
+        .accessibilityLabel(unseen ? "New messages. Go to the latest" : sent ? "Reply sent. Go to the latest" : "Go to the latest")
     }
 }
 

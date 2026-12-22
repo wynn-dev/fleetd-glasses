@@ -17,7 +17,8 @@ struct ThreadPlace: Equatable {
     fileprivate(set) weak var thread: ThreadController?
 
     func toEnd() { thread?.toEnd() }
-    func show(_ row: String) { thread?.show(row) }
+    func show(_ row: String, part: Int) { thread?.show(row, part: part) }
+    func placed(_ part: Int, of row: String, at frame: CGRect) { thread?.placed(part, of: row, at: frame) }
 }
 
 /// The rows of a thread in a scroll view that is laid out by hand, so that nothing the reader looks at ever moves by
@@ -176,23 +177,33 @@ final class ThreadController: UIViewController, UIScrollViewDelegate {
         tell()
     }
 
-    /// Brings a row to the middle, from close by when it is far: the way there says nothing.
-    func show(_ id: String) {
+    /// Where a bubble is in its row.
+    func placed(_ part: Int, of id: String, at frame: CGRect) { hosts[id]?.bubbles[part] = frame }
+
+    /// Brings a row, or one bubble of it, to the middle, from close by when it is far: the way there says nothing.
+    func show(_ id: String, part: Int? = nil) {
         guard let at = index[id] else { return }
         scroll.setContentOffset(scroll.contentOffset, animated: false)
         place.atEnd = false
         let was = scroll.contentOffset.y, page = scroll.bounds.height
         func middle() -> CGFloat {
-            let room = page - insets.top - insets.bottom, tall = tops[at + 1] - tops[at]
+            let bubble = part.flatMap { hosts[id]?.bubbles[$0] }
+            let top = bubble.map { tops[at] + rows[at].gap + $0.minY } ?? tops[at]
+            let room = page - insets.top - insets.bottom, tall = bubble?.height ?? tops[at + 1] - tops[at]
             // One taller than the screen shows from its start.
-            let y = tall > room ? tops[at] - insets.top - 8 : tops[at] + tall / 2 - insets.top - room / 2
+            let y = tall > room ? top - insets.top - 8 : top + tall / 2 - insets.top - room / 2
             return min(end, max(start, y))
         }
-        // Drawn there once, so its height and those around it are known.
-        for _ in 0..<2 { move(to: middle()) }
+        // Drawn there once, so its height, its bubbles and those around it are known.
+        for _ in 0..<3 {
+            move(to: middle())
+            hosts[id]?.view.layoutIfNeeded()
+        }
         let to = middle()
         move(to: abs(to - was) < page * 1.5 ? was : to + (was > to ? page * 0.6 : -page * 0.6))
         animate { self.move(to: middle()) }
+        // As far down as it goes: what comes next is followed.
+        place.atEnd = end - scroll.contentOffset.y < 1
         tell()
     }
 
@@ -429,17 +440,22 @@ final class ThreadScrollView: UIScrollView {
 struct RowRoot: View {
     let content: AnyView
     let grew: (CGSize) -> Void
+    static let space = "row"
 
     var body: some View {
         content
             .frame(maxWidth: .infinity)
             .fixedSize(horizontal: false, vertical: true)
+            .coordinateSpace(.named(Self.space))
             .onGeometryChange(for: CGSize.self, of: \.size) { grew($0) }
             .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 
 private final class RowHost: UIHostingController<RowRoot> {
+    /// Where its bubbles are in it, by their part.
+    var bubbles: [Int: CGRect] = [:]
+
     func height(at width: CGFloat) -> CGFloat {
         sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up)
     }
