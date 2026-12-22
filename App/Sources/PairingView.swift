@@ -8,12 +8,11 @@ struct PairingView: View {
     @Environment(AppModel.self) private var model
     @State private var scanning = false
     @State private var typing = false
-    @State private var note: String?
 
     private var canScan: Bool { DataScannerViewController.isSupported }
     private var busy: Bool { if case .pairing = model.pairing { true } else { false } }
 
-    var body: some View {
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             Spacer(minLength: 40)
             Mark()
@@ -23,10 +22,13 @@ struct PairingView: View {
                 .tracking(-0.6)
                 .foregroundStyle(Theme.label)
                 .padding(.bottom, 14)
-            Text("Pair with your fleetd workspace. On its computer, run **fleetd pair** or choose **Pair a Phone** in the desktop app, then scan the code it shows.")
-                .font(.body)
-                .foregroundStyle(Theme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("On fleetd cloud, choose **Open on your phone** in the desktop or web app. Scan the QR code here.")
+                Text("Self-hosted? Run **fleetd pair** on your computer, then scan the code.")
+            }
+            .font(.body)
+            .foregroundStyle(Theme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
             status
                 .padding(.top, 24)
             Spacer(minLength: 32)
@@ -35,6 +37,13 @@ struct PairingView: View {
         .padding(.horizontal, 28)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }
+        }
         .background(Theme.thread)
         .sheet(isPresented: $scanning) {
             ScanSheet(found: { text in
@@ -63,9 +72,7 @@ struct PairingView: View {
             Problem(message: failure.message, fix: failure.fix)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
         case .idle:
-            if let note {
-                Problem(message: note, fix: nil)
-            }
+            EmptyView()
         }
     }
 
@@ -73,7 +80,7 @@ struct PairingView: View {
         VStack(spacing: 12) {
             if canScan {
                 Button {
-                    note = nil
+                    model.pairing = .idle
                     scanning = true
                 } label: {
                     Label("Scan Code", systemImage: "qrcode.viewfinder")
@@ -88,27 +95,28 @@ struct PairingView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(Filled(soft: canScan))
-            Button("Enter Code Manually") { typing = true }
-                .font(.body.weight(.medium))
-                .foregroundStyle(Theme.label)
-                .frame(maxWidth: .infinity, minHeight: 44)
+            Button("Enter Code Manually") {
+                model.pairing = .idle
+                typing = true
+            }
+            .font(.body.weight(.medium))
+            .foregroundStyle(Theme.label)
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
         .disabled(busy)
     }
 
     /// A scanned or pasted text: a pairing link pairs; a code alone opens the typed form with it filled.
     private func take(_ text: String) {
-        note = nil
         switch PairLink.pasted(text) {
         case .failure(let failure):
-            note = failure.message
-        case .success(let found):
-            if let hub = found.hub {
-                Task { await model.pair(hub: hub, code: found.code) }
-            } else {
-                TypedCodeSheet.prefill = found.code
-                typing = true
-            }
+            model.pairing = .failed(failure)
+        case .success(.link(let link)):
+            Task { await model.pair(link) }
+        case .success(.code(let code)):
+            model.pairing = .idle
+            TypedCodeSheet.prefill = code
+            typing = true
         }
     }
 }
@@ -252,7 +260,7 @@ private struct TypedCodeSheet: View {
 
     private func submit() {
         Task {
-            await model.pair(hub: address, code: code)
+            await model.pair(.workspace(hub: address, code: code))
             if model.workspace != nil { dismiss() }
         }
     }

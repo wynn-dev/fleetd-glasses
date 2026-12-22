@@ -4,7 +4,10 @@ Run your fleetd bots hands-free from Meta Ray-Ban Display glasses: pair the iPho
 
 ## Pair
 
-On the workspace's computer run `fleetd pair` (or choose **Pair a Phone** in the desktop app), then scan the code, paste the pairing link, or type the address and code. The app keeps the workspace's key in the Keychain.
+- **fleetd cloud** — Choose **Open on your phone** in the desktop or web app and scan the QR code in Glasses. It works once for two minutes.
+- **Self-hosted** — Run `fleetd pair` on your computer and scan the QR code, or enter the address and code manually.
+
+You can also paste either pairing link in Glasses. The app keeps your workspace keys in the iPhone Keychain.
 
 ## Hands-free
 

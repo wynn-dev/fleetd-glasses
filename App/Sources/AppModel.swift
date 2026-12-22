@@ -18,9 +18,6 @@ final class AppModel {
     let voice: VoiceLink
     private(set) var workspace: Workspace?
     var pairing: PairingState = .idle
-    /// A pairing link opened from outside the app (iOS's Camera, a page, a message): someone else may run its hub, so
-    /// it asks before pairing, as fleetd's phone app does; while paired, pairing replaces the workspace.
-    var pendingLink: PairLink?
     /// The bots list's navigation: the chat on screen, when one is.
     var path: [ProjectRef] = []
 
@@ -42,59 +39,39 @@ final class AppModel {
             Task { @MainActor in self?.handsFree.talk() }
             return .success
         }
-        if let paired = store.load() { connect(paired) }
+        if let paired = store.load() { connect(paired.active) }
     }
-
-    /// Why pairing failed, when it did.
-    var pairFailure: PairFailure? { if case .failed(let failure) = pairing { failure } else { nil } }
 
     /// The chat on screen: its lead's replies are spoken and shown on the glasses.
     var activeBot: ProjectRef? { path.last }
 
     // MARK: - Pairing
 
-    /// A link the app was opened with: `fleetd://pair?…` pairs, Meta AI's `fleetdglasses://…` finishes registering the
-    /// glasses; anything else is ignored.
+    /// The glasses toolkit returns here after registration.
     func open(_ url: URL) {
-        if url.scheme == "fleetdglasses" {
-            #if targetEnvironment(simulator)
-            // `fleetdglasses://say?text=…`: an utterance as if heard, for a simulator with no microphone. Never on an
-            // iPhone, where any app or page could open it and speak for the wearer.
-            if url.host() == "say", let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "text" })?.value {
-                handsFree.simulate(text)
-                return
-            }
-            #endif
-            Task { _ = await glasses.handle(url) }
+        guard url.scheme == "fleetdglasses" else { return }
+        #if targetEnvironment(simulator)
+        // `fleetdglasses://say?text=…`: an utterance as if heard, for a simulator with no microphone. Never on an
+        // iPhone, where any app or page could open it and speak for the wearer.
+        if url.host() == "say", let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "text" })?.value {
+            handsFree.simulate(text)
             return
         }
-        guard let parsed = PairLink.parse(url.absoluteString) else { return }
-        switch parsed {
-        case .failure(let failure):
-            if workspace == nil { pairing = .failed(failure) }
-        case .success(let link):
-            // One question at a time: a link opened while another is still asked about is ignored, so Connect always
-            // pairs with the address it shows.
-            if pendingLink == nil { pendingLink = link }
-        }
+        #endif
+        Task { _ = await glasses.handle(url) }
     }
 
-    /// Pairs with the workspace of the link the person was shown and confirmed. One paired already stays until the new
-    /// one is paired and kept.
-    func confirm(_ link: PairLink) {
-        pendingLink = nil
-        Task { await pair(hub: link.hub, code: link.code) }
-    }
-
-    func pair(hub: String, code: String) async {
+    func pair(_ link: PairLink) async {
         if case .pairing = pairing { return }
-        pairing = .pairing(hub: hub)
-        switch await pairer.pair(hub: hub, code: code, deviceName: Self.deviceName) {
+        switch link {
+        case .workspace(let hub, _): pairing = .pairing(hub: hub)
+        case .cloud: pairing = .pairing(hub: "fleetd cloud")
+        }
+        switch await pairer.pair(link, deviceName: Self.deviceName) {
         case .failure(let failure):
             pairing = .failed(failure)
         case .success(let paired):
             do {
-                // Replaces the key only once the new one is kept: a failure leaves the paired workspace as it was.
                 try store.save(paired)
             } catch {
                 pairing = .failed(PairFailure(message: "This iPhone couldn't keep the workspace's key in its keychain.", fix: "Show a new code on the workspace and try again."))
@@ -103,11 +80,11 @@ final class AppModel {
             pairing = .idle
             workspace?.disconnect()
             path = []
-            connect(paired)
+            connect(paired.active)
         }
     }
 
-    /// Forgets the workspace: its key leaves the keychain and the app goes back to pairing.
+    /// Drops the whole sign-in from the Keychain and returns to pairing.
     func unpair() {
         workspace?.disconnect()
         workspace = nil

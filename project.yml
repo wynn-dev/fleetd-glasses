@@ -63,11 +63,10 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
-        # fleetd://pair?hub=…&code=… is the pairing link a workspace shows; fleetdglasses:// is the glasses
-        # toolkit's way back into the app after Meta AI approves it.
+        # Meta AI returns here. The fleetd phone app owns fleetd://.
         CFBundleURLTypes:
           - CFBundleURLName: sh.fleetd.glasses
-            CFBundleURLSchemes: [fleetd, fleetdglasses]
+            CFBundleURLSchemes: [fleetdglasses]
         # A workspace is often reached at a plain http:// address on a private network (Tailscale's 100.x).
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
