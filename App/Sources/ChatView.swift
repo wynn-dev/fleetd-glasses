@@ -213,6 +213,8 @@ private struct MessageRow: View {
         VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
             if case .approval(let approval)? = message.item {
                 AskRecord(approval: approval, waitingOn: open["\(message.messageId)#0"])
+            } else if message.artifact?.ref != nil {
+                MessageReport(message: message, workspace: workspace)
             } else if message.author == "system" {
                 Text(message.text)
                     .font(.footnote)
@@ -223,6 +225,7 @@ private struct MessageRow: View {
             } else {
                 ForEach(Array(message.bubbles.enumerated()), id: \.offset) { _, bubble in
                     MessageBubble(message: message, bubble: bubble, workspace: workspace, open: open, answers: answers)
+                        .padding(.leading, mine ? 56 : 0)
                 }
                 if awaited {
                     Label("Waiting on your answer", systemImage: "arrowshape.turn.up.left")
@@ -257,7 +260,7 @@ private struct OutgoingRow: View {
                     .clipShape(.rect(cornerRadius: 18, style: .continuous))
             }
             if !outgoing.text.isEmpty {
-                WordsBubble(words: outgoing.text, mine: true)
+                WordsBubble(words: outgoing.text, mine: true).padding(.leading, 56)
             }
             if let failure = outgoing.failure {
                 HStack(spacing: 12) {

@@ -1,8 +1,9 @@
 import FleetdKit
 import SwiftUI
 
-/// What is inside one bubble of a message: words, a card, a picture or a file, at its own width and on its author's
-/// side. The thread stacks these and wraps each with what acts on it (reply, copy).
+/// What is inside one bubble of a message: words, a card, pictures or a file, no wider than it needs. The
+/// thread stacks these, puts each on its author's side and wraps it with what acts on it (reply, copy). Each takes its final height in its
+/// first frame: what loads later fills room already kept.
 struct MessageBubble: View {
     let message: ChatMessage
     let bubble: Bubble
@@ -17,44 +18,56 @@ struct MessageBubble: View {
     var body: some View {
         switch bubble {
         case .words(let words, _):
-            WordsBubble(words: words, mine: mine, streaming: !message.isFinal)
+            if mine {
+                WordsBubble(words: words, mine: true)
+            } else {
+                MarkupBubble(words: words, streaming: !message.isFinal, workspace: workspace, project: message.projectRef)
+            }
         case .ask(let question, let options, let part, let dismissed):
             AskRecord(question: question, options: options, waitingOn: open["\(message.messageId)#\(part)"], dismissed: dismissed, answer: answers["\(message.messageId)#\(part)"])
-        case .image(let attachmentId):
-            RemoteImage(workspace: workspace, ref: message.projectRef, attachmentId: attachmentId)
-        case .file(let attachment):
-            Label(attachment.name, systemImage: "doc")
-                .font(.subheadline)
-                .foregroundStyle(Theme.secondary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Theme.bubble, in: .rect(cornerRadius: 18, style: .continuous))
-        case .unshown(let kind):
-            Label("A \(kind) card: open it on the desktop", systemImage: "rectangle.on.rectangle")
-                .font(.footnote)
-                .foregroundStyle(Theme.tertiary)
-                .padding(.vertical, 4)
+        case .image(let pictures, _):
+            PictureBubble(pictures: pictures, workspace: workspace, project: message.projectRef)
+        case .file(let file):
+            FileCard(file: Picture(file), workspace: workspace, project: message.projectRef)
+        case .card(let card, _):
+            CardView(card: card, workspace: workspace, project: message.projectRef)
         }
     }
 }
 
+/// A person's own words, as they wrote them, in their bubble.
 struct WordsBubble: View {
     let words: String
     let mine: Bool
-    var streaming = false
 
     var body: some View {
         Text(Markdown.inline(words))
             .font(.body)
             .foregroundStyle(mine ? Theme.onMine : Theme.label)
-            .tint(mine ? Theme.onMine : Color(light: 0x1D5FD3, dark: 0x74A6FF))
-            .textSelection(.enabled)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(mine ? Theme.mine : Theme.bubble, in: .rect(cornerRadius: 20, style: .continuous))
-            .padding(mine ? .leading : .trailing, mine ? 56 : 32)
-            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-            .opacity(streaming ? 0.85 : 1)
+            .tint(mine ? Theme.onMine : Theme.link)
+            .bubble(mine: mine)
+    }
+}
+
+/// One card of a lead's message, by its kind.
+struct CardView: View {
+    let card: Card
+    let workspace: Workspace
+    let project: ProjectRef
+
+    var body: some View {
+        switch card {
+        case .chart(let chart): ChartCard(chart: chart)
+        case .table(let table): TableCardView(table: table)
+        case .checklist(let list): ChecklistCard(list: list)
+        case .diff(let diff): DiffCardView(diff: diff, workspace: workspace)
+        case .pullRequest(let ref): PullRequestCard(ref: ref, workspace: workspace)
+        case .agent(let taskId): AgentCard(taskId: taskId, workspace: workspace, project: project)
+        case .file(let file): FileCard(file: file, workspace: workspace, project: project)
+        case .clip(let clip): ClipCard(clip: clip, workspace: workspace, project: project)
+        case .preview(let preview): PreviewCard(preview: preview, workspace: workspace)
+        case .other(_, let words): WordsCard(words: words)
+        }
     }
 }
 
@@ -65,39 +78,150 @@ enum Markdown {
     }
 }
 
-private struct RemoteImage: View {
-    let workspace: Workspace
-    let ref: ProjectRef
-    let attachmentId: String
-    @State private var image: UIImage?
-    @State private var failed = false
+// MARK: - What the pieces share
+
+extension Theme {
+    static let link = Color(light: 0x1D5FD3, dark: 0x74A6FF)
+    /// A soft fill inside a card.
+    static let fill = Color(light: 0x0B0D10, dark: 0xF3F4F6, lightAlpha: 0.06, darkAlpha: 0.09)
+}
+
+enum MessageLayout {
+    /// Room a card has: the screen without the thread's margins. The app is iPhone only, and upright only.
+    @MainActor static var width: CGFloat { screen - 28 }
+    @MainActor static let screen: CGFloat = UIApplication.shared.connectedScenes.lazy.compactMap { ($0 as? UIWindowScene)?.screen.bounds.width }.first ?? 402
+    static let cardCorner: CGFloat = 16
+    static let cardPadding: CGFloat = 14
+}
+
+extension View {
+    /// A plain bubble, as wide as what it holds.
+    func bubble(mine: Bool) -> some View {
+        padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(mine ? Theme.mine : Theme.bubble, in: .rect(cornerRadius: 20, style: .continuous))
+    }
+
+    /// A card: the thread's whole width, on the lead's own grey.
+    func card(padding: CGFloat = MessageLayout.cardPadding) -> some View {
+        self.padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.bubble, in: .rect(cornerRadius: MessageLayout.cardCorner, style: .continuous))
+    }
+}
+
+/// A card's title, in one style everywhere.
+struct CardTitle: View {
+    let words: String
 
     var body: some View {
-        Group {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-            } else {
-                Theme.bubble
-                    .aspectRatio(4 / 3, contentMode: .fit)
-                    .overlay {
-                        if failed {
-                            Image(systemName: "photo").foregroundStyle(Theme.tertiary)
-                        } else {
-                            ProgressView()
-                        }
-                    }
+        Text(words)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.label)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A round, quiet button in a card's corner.
+struct CardButton: View {
+    let icon: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.secondary)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 28, height: 28)
+                .contentShape(.rect.inset(by: -8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// What a card that opens something looks like: an icon, its name, and a line on what it is or how it stands.
+struct RowCard<Icon: View>: View {
+    let title: String
+    let detail: Text
+    /// The most lines its title takes. One where the title may still change, so the card keeps its height.
+    var titleLines = 2
+    @ViewBuilder let icon: Icon
+
+    var body: some View {
+        HStack(spacing: 12) {
+            icon
+                .font(.title3)
+                .frame(width: 40, height: 40)
+                .background(Theme.fill, in: .rect(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.label)
+                    .lineLimit(titleLines)
+                    .multilineTextAlignment(.leading)
+                detail
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .card(padding: 12)
+        .contentShape(.rect)
+    }
+}
+
+/// Dims a card while it is pressed.
+struct CardPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+/// Something wide, whole, on a screen of its own.
+struct WideSheet<Content: View>: View {
+    let title: String
+    var copies: String?
+    @ViewBuilder let content: Content
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 12)
+            }
+            .background(Theme.thread)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } }
+                if let copies { ToolbarItem(placement: .primaryAction) { CopyButton(text: copies) } }
             }
         }
-        .frame(maxWidth: 240, maxHeight: 320)
-        .clipShape(.rect(cornerRadius: 18, style: .continuous))
-        .task(id: attachmentId) {
-            if let data = await workspace.image(attachmentId, in: ref, maxSide: 720), let image = UIImage(data: data) {
-                self.image = image
-            } else {
-                failed = true
-            }
+    }
+}
+
+struct CopyButton: View {
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        CardButton(icon: copied ? "checkmark" : "square.on.square", label: copied ? "Copied" : "Copy") {
+            UIPasteboard.general.string = text
+            withAnimation(.snappy) { copied = true }
+        }
+        .sensoryFeedback(.success, trigger: copied) { _, now in now }
+        .task(id: copied) {
+            guard copied, (try? await Task.sleep(for: .seconds(1.6))) != nil else { return }
+            withAnimation(.snappy) { copied = false }
         }
     }
 }
