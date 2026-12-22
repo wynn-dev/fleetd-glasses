@@ -15,12 +15,15 @@ import Testing
         let confirming: String?
         /// The words sent to the lead at once, if any.
         let sent: String?
+        /// The words sent to the lead once the person says yes, if any.
+        var afterYes: String? = nil
     }
 
     @Test(arguments: [
         Row(name: "an option of the ask on the display waits for a yes", replyShown: false, said: "Option two", confirming: "Full", sent: nil),
         Row(name: "an option of the ask waiting while a reply holds the display still answers it", replyShown: true, said: "Option two", confirming: "Full", sent: nil),
-        Row(name: "anything else goes to the lead at once", replyShown: true, said: "How's the build going", confirming: nil, sent: "How's the build going"),
+        Row(name: "anything else would close the ask, so it waits for a yes", replyShown: true, said: "How's the build going", confirming: "“How's the build going”\nThis answers its question.", sent: nil, afterYes: "How's the build going"),
+        Row(name: "words that match no option clearly wait for a yes too", replyShown: false, said: "Run one", confirming: "“Run one”\nThis answers its question.", sent: nil, afterYes: "Run one"),
     ])
     func aSpokenAnswerIsForTheAskWaitingNow(row: Row) async throws {
         let hub = FakeHub()
@@ -36,6 +39,8 @@ import Testing
         let model = AppModel(store: NoStore(), glasses: glasses, voice: voice)
         model.path = [inventory]
         let handsFree = HandsFree(model: model, workspace: workspace)
+        // As the app does when it lets a loop go: its delayed work stops before the model it points at is gone.
+        defer { handsFree.close() }
         let bot = try #require(workspace.bot(inventory))
         if row.replyShown {
             let reply = try #require(workspace.chats[inventory]?.messages.first { $0.messageId == "m3" })
@@ -50,11 +55,18 @@ import Testing
         }
 
         #expect(handsFree.pending?.detail == row.confirming, "\(row.name)")
-        let sent = hub.calls("chat_send").map { call -> String? in
-            guard case .object(let input) = call, case .string(let text) = input["text"] else { return nil }
-            return text
+        func sent() -> [String?] {
+            hub.calls("chat_send").map { call -> String? in
+                guard case .object(let input) = call, case .string(let text) = input["text"] else { return nil }
+                return text
+            }
         }
-        #expect(sent == (row.sent.map { [$0] } ?? []), "\(row.name)")
+        #expect(sent() == (row.sent.map { [$0] } ?? []), "\(row.name)")
+
+        if let afterYes = row.afterYes {
+            await handsFree.confirm()
+            #expect(sent() == [afterYes], "\(row.name)")
+        }
     }
 }
 

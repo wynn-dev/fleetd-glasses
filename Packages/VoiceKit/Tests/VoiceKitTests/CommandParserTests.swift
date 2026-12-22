@@ -306,6 +306,7 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         Case("Full", .answer(.option(1))),
         Case("Option three", .answer(.option(2))),
         Case("Run one at a time", .send("Run one at a time", to: nil)),
+        Case("Run one", .send("Run one", to: nil)),
         Case("The lean one", .answer(.option(0))),
         Case("The lean one please", .answer(.option(0))),
     ])
@@ -319,6 +320,7 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
 
     @Test(arguments: [
         Case("Run one at a time", .answer(.option(0))),
+        Case("Run one", .answer(.option(0))),
         Case("Run 1 at a time", .answer(.option(0))),
         Case("Run three at a time", .answer(.option(1))),
         Case("Run 3 at a time", .answer(.option(1))),

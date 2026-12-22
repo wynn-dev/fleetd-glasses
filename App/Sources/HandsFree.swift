@@ -23,6 +23,8 @@ final class HandsFree {
         enum Action: Equatable {
             case answer(OpenAsk, option: String)
             case photo(Data, caption: String, to: ProjectRef)
+            /// Words for a lead whose ask waits: a message closes the ask, so it goes only after a yes.
+            case message(String, to: ProjectRef)
         }
 
         let id = UUID()
@@ -220,6 +222,11 @@ final class HandsFree {
         case .send(let text, let name):
             guard let bot = target(named: name) else { return }
             model.go(to: bot.ref)
+            // Any message to a lead answers the ask it has waiting: so it needs a yes, like any other answer, and an
+            // option misheard or said loosely ("run one") can't close the ask by accident.
+            if now.asks.contains(where: { $0.project == bot.ref }) {
+                return requestConfirmation(Confirmation(question: "Send as a message to \(bot.title)?", detail: "“\(text)”\nThis answers its question.", image: nil, action: .message(text, to: bot.ref), bot: bot.title))
+            }
             // A reply quicker than the send's own result comes after "Sent", not under it.
             busy = true
             let failed = await workspace.send(text, to: bot.ref)
@@ -426,6 +433,16 @@ final class HandsFree {
                 note("Photo sent to \(confirmation.bot)")
                 glasses.show(GlassesCard(title: confirmation.bot, body: "Photo sent"))
                 voice.say("Sent.")
+            }
+        case .message(let text, let ref):
+            model.go(to: ref)
+            let failed = await workspace.send(text, to: ref)
+            guard live else { return }
+            if let failed {
+                report(failed, speak: true)
+            } else {
+                note("Sent to \(confirmation.bot)")
+                glasses.show(GlassesCard(title: confirmation.bot, body: "Sent: \(text)"))
             }
         }
     }

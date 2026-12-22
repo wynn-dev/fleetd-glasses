@@ -184,26 +184,31 @@ public enum CommandParser {
         // "With" is a lead-in ("go with the review"), except beside an option that says "without": then "ship with
         // tests" must not read as "ship without tests".
         let leadIns = options.contains { Words.texts($0).contains("without") } ? optionLeadIns.subtracting(["with"]) : optionLeadIns
-        // "One" closing what's said is a lead-in ("the lean one", "the full one please"). Beside an option with a
-        // number in it, a "one" with more to say after it is a quantity: "run one at a time" must not read as
-        // "Full, run 3 at a time".
-        let numbered = options.contains { Words.texts($0).contains { Int(numeral($0)) != nil } }
-        let spoken = said.indices.filter { index in
-            guard said[index] == "one", numbered else { return !leadIns.contains(said[index]) }
-            return !said[(index + 1)...].allSatisfy { leadIns.contains($0) || $0 == "please" }
-        }.map { said[$0] }
-        guard !spoken.isEmpty else { return nil }
         // A "not" turns words around, and which ones is beyond matching words: "don't ship" is neither "Yes, ship
         // without tests" nor "Ship, don't wait". So with a "not" from the person nothing is picked here, and an
         // option that says not to do something is never picked here: only its exact words, its number or a plain
         // "no" choose it.
         guard !said.contains(where: negators.contains) else { return nil }
-        let matches = options.indices.filter { index in
-            if negates(options[index]) { return false }
-            let words = Words.texts(options[index]).map { singular(numeral($0)) }
-            return spoken.allSatisfy { word in words.contains { Words.soundsLike(singular(numeral(word)), $0, minimumLength: 5) } }
+        func pick(_ spoken: [String], numberless: Bool) -> Int? {
+            guard !spoken.isEmpty else { return nil }
+            let matches = options.indices.filter { index in
+                if negates(options[index]) { return false }
+                let words = Words.texts(options[index]).map { singular(numeral($0)) }
+                if numberless, words.contains(where: { Int($0) != nil }) { return false }
+                return spoken.allSatisfy { word in words.contains { Words.soundsLike(singular(numeral(word)), $0, minimumLength: 5) } }
+            }
+            return matches.count == 1 ? matches[0] : nil
         }
-        return matches.count == 1 ? matches[0] : nil
+        // Beside an option with a number in it, "one" is first heard as the number: "run one" picks "Full, run 1 at
+        // a time". Failing that it's a lead-in ("the lean one"), but then an option with a number is picked only when
+        // a number was said: "run one" must not read as "Full, run 3 at a time".
+        let numbered = options.contains { Words.texts($0).contains { Int(numeral($0)) != nil } }
+        if numbered, said.contains("one"), let index = pick(said.filter { $0 == "one" || !leadIns.contains($0) }, numberless: false) {
+            return index
+        }
+        let spoken = said.filter { !leadIns.contains($0) }
+        let saysNumber = spoken.contains { Int(numeral($0)) != nil }
+        return pick(spoken, numberless: said.contains("one") && !saysNumber)
     }
 
     private static let negators: Set<String> = [

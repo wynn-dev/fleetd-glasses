@@ -158,7 +158,7 @@ private struct ConfirmCard: View {
 
     private var confirmWord: String {
         switch pending.action {
-        case .photo: "Send"
+        case .photo, .message: "Send"
         case .answer(_, let option): option == "Approve" || option == "Deny" ? option : "Confirm"
         }
     }
