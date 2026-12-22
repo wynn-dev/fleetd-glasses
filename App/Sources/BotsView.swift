@@ -27,7 +27,9 @@ struct BotsView: View {
                     Text(workspace.phase == .connecting ? "Connecting to \(workspace.paired.hubName)…" : phaseLine ?? "")
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondary)
+                        .multilineTextAlignment(.center)
                 }
+                .padding(.horizontal, 40)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if workspace.bots.isEmpty {
                 ContentUnavailableView("No Bots Yet", systemImage: "square.stack", description: Text("Make a bot in the fleetd desktop app and it shows here."))
@@ -43,7 +45,15 @@ struct BotsView: View {
                         .padding(.horizontal, 12)
                     TalkButton(handsFree: model.handsFree, available: model.voice.isAvailable)
                 }
+                .padding(.top, 28)
                 .padding(.bottom, 8)
+                .frame(maxWidth: .infinity)
+                // The list fades out under the button instead of running into it.
+                .background {
+                    LinearGradient(stops: [.init(color: Theme.ground.opacity(0), location: 0), .init(color: Theme.ground, location: 0.45)], startPoint: .top, endPoint: .bottom)
+                        .ignoresSafeArea(edges: .bottom)
+                        .allowsHitTesting(false)
+                }
             }
         }
         .navigationTitle(workspace.paired.hubName)

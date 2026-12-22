@@ -299,6 +299,41 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         #expect(CommandParser.parse("Merge now", context: context) == .answer(.option(0)))
     }
 
+    @Test(arguments: [
+        Case("Full run three at a time", .answer(.option(2))),
+        Case("Full, run 3 at a time", .answer(.option(2))),
+        Case("Run three at a time", .answer(.option(2))),
+        Case("Full", .answer(.option(1))),
+        Case("Option three", .answer(.option(2))),
+        Case("Run one at a time", .send("Run one at a time", to: nil)),
+        Case("Run one", .send("Run one", to: nil)),
+        Case("The lean one", .answer(.option(0))),
+        Case("The lean one please", .answer(.option(0))),
+    ])
+    func aNumberSaidOrWrittenMatchesTheOptionEitherWay(_ row: Case) {
+        // A recognizer writes "three" or "3" as it likes; the option may say either.
+        let context = VoiceContext(pendingAsk: .choice(["Lean", "Full", "Full, run 3 at a time"]))
+        #expect(CommandParser.parse(row.said, context: context) == row.intent)
+        let spelled = VoiceContext(pendingAsk: .choice(["Lean", "Full", "Full, run three at a time"]))
+        #expect(CommandParser.parse(row.said, context: spelled) == row.intent)
+    }
+
+    @Test(arguments: [
+        Case("Run one at a time", .answer(.option(0))),
+        Case("Run one", .answer(.option(0))),
+        Case("Run 1 at a time", .answer(.option(0))),
+        Case("Run three at a time", .answer(.option(1))),
+        Case("Run 3 at a time", .answer(.option(1))),
+        Case("The three at a time one", .answer(.option(1))),
+    ])
+    func oneIsAQuantityBesideOptionsWithNumbers(_ row: Case) {
+        // "One" is no lead-in here: it tells one at a time from three at a time.
+        let context = VoiceContext(pendingAsk: .choice(["Full, run 1 at a time", "Full, run 3 at a time"]))
+        #expect(CommandParser.parse(row.said, context: context) == row.intent)
+        let spelled = VoiceContext(pendingAsk: .choice(["Full, run one at a time", "Full, run three at a time"]))
+        #expect(CommandParser.parse(row.said, context: spelled) == row.intent)
+    }
+
     @Test func anOptionOutranksACommandOnlyWhenSaidExactly() {
         let context = VoiceContext(pendingAsk: .choice(["Cancel", "Cancel the release and tell the team", "Status"]))
         #expect(CommandParser.parse("Cancel", context: context) == .answer(.option(0)))

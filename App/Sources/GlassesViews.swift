@@ -159,9 +159,11 @@ struct GlassesPane: View {
             .padding(.horizontal, 14)
             .padding(.top, 6)
             .padding(.bottom, 10)
-            // Opaque, with a short fade below it: the chat slides under the preview instead of showing through it.
+            // Opaque up through the bar above it, with a short fade below it: the chat slides under the preview
+            // instead of showing through it, or blurred behind the title and the glasses chip.
             .background(alignment: .bottom) {
                 Theme.thread
+                    .ignoresSafeArea(edges: .top)
                     .overlay(alignment: .bottom) {
                         LinearGradient(colors: [Theme.thread, Theme.thread.opacity(0)], startPoint: .top, endPoint: .bottom)
                             .frame(height: 14)
@@ -188,8 +190,11 @@ struct GlassesSheet: View {
                     if let card = glasses.shown, glasses.status.isConnected {
                         section("On the display now") { GlassesDisplay(card: card) }
                     }
-                    if !glasses.status.isConnected && !glasses.isSimulated {
-                        SetupGuide()
+                    if glasses.isSimulated {
+                        // Trying it with Meta's mock glasses: what connecting real ones takes.
+                        SetupGuide(title: "Your own glasses")
+                    } else if !glasses.status.isConnected {
+                        SetupGuide(title: "First time")
                     }
                     #if DEBUG || targetEnvironment(simulator)
                     if let layer = glasses as? GlassesLayer { DebugGlasses(layer: layer) }
@@ -278,16 +283,18 @@ struct GlassesSheet: View {
 
 /// The first time: what Meta asks before an app reaches the glasses, in three steps.
 private struct SetupGuide: View {
+    let title: String
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("First time")
+            Text(title)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Theme.secondary)
                 .padding(.bottom, 10)
             VStack(alignment: .leading, spacing: 18) {
                 step(1, "Turn on developer mode", "In Meta AI, open Settings › App Info and tap App version five times. Turn on Developer Mode.")
                 step(2, "Add the toolkit to your glasses", "With your glasses on, Meta AI offers to install Device Access Toolkit. Accept, and accept the Wi‑Fi prompt.")
-                step(3, "Connect and approve", "Tap Connect above. Meta AI opens: approve Glasses, then allow the camera.")
+                step(3, "Connect and approve", "Tap Connect on this sheet. Meta AI opens: approve Glasses, then allow the camera.")
             }
             .padding(18)
             .background(Theme.cell, in: .rect(cornerRadius: 22, style: .continuous))
@@ -356,6 +363,7 @@ private struct DebugGlasses: View {
                             HStack(spacing: 8) {
                                 Button("Pinch") { layer.simulatePinch() }
                                     .buttonStyle(.borderedProminent)
+                                    .foregroundStyle(Theme.onAccent)
                                 ForEach(Array((layer.shown?.options ?? []).enumerated()), id: \.offset) { index, option in
                                     Button(option) { layer.press(index) }
                                     .buttonStyle(.bordered)
@@ -373,14 +381,20 @@ private struct DebugGlasses: View {
                         .buttonStyle(.bordered)
                         .disabled(said.isEmpty || model.workspace == nil)
                 }
-                if layer.isSimulated, layer.status.isConnected, let view = layer.simulatorDisplay() {
+                if layer.isSimulated, layer.status.isConnected {
                     Divider()
                     Text("Meta's simulator display").font(.footnote).foregroundStyle(Theme.secondary)
-                    SDKView(view: view)
+                    // Made once, when it first shows: the SDK draws into the newest preview it made.
+                    SDKView { layer.simulatorDisplay() ?? UIView() }
                         .aspectRatio(1, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 16, style: .continuous))
                         // Looking only: the buttons above press it, and the sheet keeps scrolling over it.
                         .allowsHitTesting(false)
+                        // The SDK draws only what is sent once its preview is up: the card on the display now, again.
+                        .task {
+                            try? await Task.sleep(for: .milliseconds(300))
+                            if let card = layer.shown { layer.show(card) }
+                        }
                 }
             }
             .padding(16)
@@ -390,8 +404,8 @@ private struct DebugGlasses: View {
 }
 
 private struct SDKView: UIViewRepresentable {
-    let view: UIView
-    func makeUIView(context: Context) -> UIView { view }
+    let make: () -> UIView
+    func makeUIView(context: Context) -> UIView { make() }
     func updateUIView(_ uiView: UIView, context: Context) {}
 }
 #endif

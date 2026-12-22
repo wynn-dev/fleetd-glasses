@@ -40,6 +40,13 @@ jobs:
           xcodebuild build -project FleetdGlasses.xcodeproj -scheme FleetdGlasses \
             -destination 'generic/platform=iOS Simulator' -clonedSourcePackagesDirPath "$PWD/.spm" \
             CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Test the hands-free loop
+        run: |
+          simulator=$(xcrun simctl list devices available --json |
+            python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d, reverse=True) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")))')
+          xcodebuild test -project FleetdGlasses.xcodeproj -scheme FleetdGlasses \
+            -destination "id=$simulator" -clonedSourcePackagesDirPath "$PWD/.spm" \
+            CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= -quiet
 
   packages:
     name: Test every package

@@ -71,7 +71,11 @@ extension MetaGlassesDevice {
             FlexBox(spacing: 12) { [events] in
                 Text(card.title, style: .heading)
                 if let image { Image(image: image, sizePreset: .icon, cornerRadius: .medium) }
-                Text(card.body)
+                // One text per line: the display runs a line break into a space, and an approval's command must
+                // stand on its own line, apart from the sentence before it.
+                for line in card.body.split(separator: "\n", omittingEmptySubsequences: true) {
+                    Text(String(line))
+                }
                 if !card.options.isEmpty {
                     ButtonGroup {
                         for index in card.options.indices {

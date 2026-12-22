@@ -158,30 +158,48 @@ private struct ConfirmCard: View {
 
     private var confirmWord: String {
         switch pending.action {
-        case .photo: "Send"
+        case .photo, .message: "Send"
         case .answer(_, let option): option == "Approve" || option == "Deny" ? option : "Confirm"
         }
     }
 }
 
-/// The big way in when no chat is open: talk to any bot ("tell inventory …").
+/// The big way in when no chat is open: talk to any bot ("tell inventory …"), with what to say under the word.
 struct TalkButton: View {
     let handsFree: HandsFree
     let available: Bool
 
     var body: some View {
+        let listening = handsFree.listening
         Button { handsFree.talk() } label: {
-            Image(systemName: handsFree.listening ? "waveform" : "mic.fill")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(handsFree.listening ? Theme.onAccent : Theme.label)
-                .symbolEffect(.variableColor.iterative, options: .repeat(.continuous), isActive: handsFree.listening)
-                .frame(width: 64, height: 64)
-                .background(handsFree.listening ? Theme.accent : .clear, in: .circle)
-                .glassEffect(.regular.interactive(), in: .circle)
+            HStack(spacing: 12) {
+                Image(systemName: listening ? "waveform" : "mic.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .symbolEffect(.variableColor.iterative, options: .repeat(.continuous), isActive: listening)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 40, height: 40)
+                    .foregroundStyle(Theme.onAccent)
+                    .background(Theme.accent, in: .circle)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(listening ? "Done talking" : "Talk")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.label)
+                    Text(listening ? "Tap when you've said it" : "“Tell inventory …” · “Status”")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+                .contentTransition(.opacity)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 22)
+            .padding(.vertical, 8)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .animation(.smooth(duration: 0.25), value: listening)
         }
         .buttonStyle(.plain)
         .opacity(available ? 1 : 0.4)
         .disabled(!available)
-        .accessibilityLabel(handsFree.listening ? "Done talking" : "Talk to a bot")
+        .accessibilityLabel(listening ? "Done talking" : "Talk to a bot")
     }
 }
