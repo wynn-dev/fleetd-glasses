@@ -5,7 +5,7 @@ public protocol GlassesDevice: Sendable {
     var gestures: AsyncStream<GlassesGesture> { get }
     func connect() async throws
     func capturePhoto() async throws -> Data
-    func show(_ card: GlassesCard) async throws
+    func show(_ screen: GlassesScreen) async throws
 }
 
 public enum GlassesState: Sendable, Equatable {
@@ -19,27 +19,14 @@ public enum GlassesState: Sendable, Equatable {
 }
 
 public enum GlassesGesture: Sendable, Equatable {
-    case option(Int)
+    /// A pinch on a control or a row of the display, by its id, and the id of the screen it was on.
+    case press(String, screen: String)
     case up, down, left, right, select, back, action, capture
     case drag(dx: Float, dy: Float)
 }
 
-public struct GlassesCard: Sendable, Equatable {
-    public let title: String
-    public let body: String
-    public let options: [String]
-    public let image: Data?
-
-    public init(title: String, body: String, options: [String] = [], image: Data? = nil) {
-        self.title = title
-        self.body = body
-        self.options = options
-        self.image = image
-    }
-}
-
 public enum GlassesError: LocalizedError, Equatable {
-    case disconnected, busy, timedOut, cameraDenied, invalidImage, displayUnsupported, registrationEnded
+    case disconnected, busy, timedOut, cameraDenied, invalidImage, displayUnsupported, displayClosed, registrationEnded
 
     public var errorDescription: String? {
         switch self {
@@ -50,6 +37,7 @@ public enum GlassesError: LocalizedError, Equatable {
         case .cameraDenied: "Allow camera access in Meta AI."
         case .invalidImage: "The image couldn’t be read."
         case .displayUnsupported: "These glasses don’t have a display."
+        case .displayClosed: "The display was closed on the glasses."
         }
     }
 }

@@ -95,8 +95,11 @@ final class AppModel {
         pairing = .idle
     }
 
-    /// Back in front.
-    func wake() { workspace?.wake() }
+    /// Back in front: the glasses' display too, if the wearer closed it.
+    func wake() {
+        workspace?.wake()
+        glasses.reopen()
+    }
 
     private func connect(_ paired: PairedWorkspace) {
         let workspace = Workspace.connect(paired)

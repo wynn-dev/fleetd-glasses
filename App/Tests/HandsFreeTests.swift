@@ -1,5 +1,6 @@
 import FleetdKit
 import Foundation
+import GlassesKit
 import Testing
 @testable import FleetdGlasses
 
@@ -66,7 +67,7 @@ import Testing
         }
         handsFree.entered(inventory)
         if row.waits == .question {
-            #expect(glasses.shown?.body == (row.replyShown ? "Here is the chart." : "How big should the dev block be?"), "\(row.name)")
+            #expect(glasses.shown?.text.first == (row.replyShown ? "Here is the chart." : "How big should the dev block be?"), "\(row.name)")
         }
 
         handsFree.talk()
@@ -98,84 +99,7 @@ import Testing
 
 private let inventory = ProjectRef(machineId: "devbox", projectId: "inventory")
 
-private final class Marker {}
-
 /// Inventory's lead asks a second question, live.
 private let newQuestion = #"""
 {"seq":70,"type":"chat.message","at":"2026-10-28T12:05:00Z","data":{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m9","seq":8,"author":"lead","state":"final","message":{"messageId":"m9","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":8,"author":"lead","state":"final","text":"Which shelf first?","createdAt":"2026-10-28T12:05:00Z","parts":[{"start":0,"end":18,"block":{"v":1,"kind":"ask","question":"Which shelf first?","options":["Top","Bottom"]}}]}}}
 """#
-
-/// A fixture with some of its messages left out.
-private func fixture(_ name: String, without ids: Set<String>) throws -> Data {
-    var json = try #require(try JSONSerialization.jsonObject(with: fixture(name)) as? [String: Any])
-    let messages = try #require(json["messages"] as? [[String: Any]])
-    json["messages"] = messages.filter { !ids.contains($0["messageId"] as? String ?? "") }
-    return try JSONSerialization.data(withJSONObject: json)
-}
-
-private func fixture(_ name: String) throws -> Data {
-    let url = try #require(Bundle(for: Marker.self).url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
-    return try Data(contentsOf: url)
-}
-
-/// The hub's calls, answered by the test in order, each recorded with its input.
-private final class FakeHub: HubCalling, @unchecked Sendable {
-    private let lock = NSLock()
-    private var recorded: [(tool: String, input: JSONValue)] = []
-    private var answers: [String: [JSONValue]] = [:]
-
-    func answer(_ tool: String, _ data: Data) {
-        let value = try! JSONDecoder().decode(JSONValue.self, from: data)
-        lock.withLock { answers[tool, default: []].append(value) }
-    }
-
-    func calls(_ tool: String) -> [JSONValue] {
-        lock.withLock { recorded.filter { $0.tool == tool }.map(\.input) }
-    }
-
-    func call(_ tool: String, _ input: JSONValue, timeout: Duration) async -> Result<JSONValue, HubError> {
-        lock.withLock {
-            recorded.append((tool, input))
-            guard var queue = answers[tool], !queue.isEmpty else {
-                return .failure(HubError(code: "unexpected", message: "The test didn't expect \(tool)."))
-            }
-            let next = queue.removeFirst()
-            answers[tool] = queue
-            return .success(next)
-        }
-    }
-
-    func watchChat(_ project: ProjectRef?) async {}
-    func resync() async {}
-}
-
-/// Connected glasses with a display: what they show is kept.
-@MainActor private final class FakeGlasses: GlassesLink {
-    var status: GlassesStatus { .connected(name: "Test glasses", battery: nil) }
-    private(set) var shown: GlassesCard?
-    var isSimulated: Bool { true }
-    var hasDisplay: Bool { true }
-    var onInput: ((GlassesInput) -> Void)?
-    func connect() async {}
-    func show(_ card: GlassesCard) { shown = card }
-    func capturePhoto() async throws -> Data? { nil }
-    func handle(_ url: URL) async -> Bool { false }
-}
-
-/// Hears `said`, once.
-@MainActor private final class FakeVoice: VoiceLink {
-    private let said: String
-    init(said: String) { self.said = said }
-    var isAvailable: Bool { true }
-    var isListening: Bool { false }
-    func listen(hints: [String], heard: @escaping @MainActor (String) -> Void) async throws -> String? {
-        heard(said)
-        return said
-    }
-    func stopListening() {}
-    func speak(_ text: String) {}
-    func say(_ line: String) {}
-    func repeatLast() -> Bool { false }
-    func hush() {}
-    func forget() {}
-}

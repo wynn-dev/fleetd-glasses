@@ -28,15 +28,17 @@ final class GlassesLayer: GlassesLink {
     }
 
     private(set) var status: GlassesStatus = .disconnected
-    private(set) var shown: GlassesCard?
+    private(set) var shown: GlassesScreen?
     private(set) var isSimulated: Bool
     private(set) var hasDisplay = true
     @ObservationIgnored var onInput: ((GlassesInput) -> Void)?
 
     @ObservationIgnored private var device: MetaGlassesDevice
     @ObservationIgnored private var readers: [Task<Void, Never>] = []
-    /// The card waiting to go to the display while another is being sent: only the newest matters.
-    @ObservationIgnored private var queued: GlassesCard?
+    /// The screen waiting to go to the display while another is being sent: only the newest matters.
+    @ObservationIgnored private var queued: GlassesScreen?
+    /// Whether the next one sent may open a display the wearer closed: a new screen does, an update of it doesn't.
+    @ObservationIgnored private var opens = false
     @ObservationIgnored private var sending = false
     @ObservationIgnored private var everConnected = false
     @ObservationIgnored private var reconnecting: Task<Void, Never>?
@@ -93,13 +95,22 @@ final class GlassesLayer: GlassesLink {
         #endif
     }
 
-    /// A pinch on the Neural Band of simulated glasses. With buttons on the display it presses the focused one, the
-    /// first, as a pinch does on real glasses. Without buttons it is a select through Meta's mock input.
+    /// What Meta's mock display was last sent, as its own components: on simulated glasses only.
+    func simulatorContent() async throws -> Data? {
+        #if DEBUG || targetEnvironment(simulator)
+        try await (device as? MockGlassesDevice)?.content()
+        #else
+        nil
+        #endif
+    }
+
+    /// A pinch on the Neural Band of simulated glasses: it presses what the display highlights first, as a pinch does on
+    /// real glasses. Without a display it is a select through Meta's mock input.
     func simulatePinch() {
         #if DEBUG || targetEnvironment(simulator)
         guard let mock = device as? MockGlassesDevice else { return }
-        if hasDisplay, shown?.options.isEmpty == false {
-            press(0)
+        if hasDisplay {
+            if let focused = shown?.focused { press(focused) }
         } else {
             log.info("Simulated pinch: select through Meta's mock input")
             mock.neuralBand(.select)
@@ -107,12 +118,11 @@ final class GlassesLayer: GlassesLink {
         #endif
     }
 
-    /// Presses a button of the card on simulated glasses' display. Meta's mock display can't press a button by name
-    /// (its buttons carry no identifier we set), so this delivers what GlassesKit emits for a real press: `.option`.
-    func press(_ index: Int) {
-        guard shown?.options.indices.contains(index) == true else { return }
-        log.info("Simulated press of display button \(index)")
-        onInput?(.option(index))
+    /// Presses a button or a row on simulated glasses' display: what GlassesKit says of a real press.
+    func press(_ control: String) {
+        guard let shown, shown.pressable.contains(control) else { return }
+        log.info("Simulated press of \(control, privacy: .public)")
+        onInput?(.press(control, screen: shown.id))
     }
 
     // MARK: - GlassesLink
@@ -128,24 +138,44 @@ final class GlassesLayer: GlassesLink {
         }
     }
 
-    func show(_ card: GlassesCard) {
-        shown = card
-        queued = card
+    func show(_ screen: GlassesScreen) {
+        if screen.wakes, screen.id != shown?.id { opens = true }
+        shown = screen
+        send(screen)
+    }
+
+    func reopen() {
+        guard let shown else { return }
+        opens = true
+        send(shown)
+    }
+
+    private func send(_ screen: GlassesScreen) {
+        queued = screen
         guard !sending else { return }
         sending = true
         Task {
             defer { sending = false }
-            while let next = queued {
+            var tries = 0
+            while var next = queued {
                 queued = nil
-                guard status.isConnected else { continue }
+                guard status.isConnected, hasDisplay else { continue }
+                next.wakes = opens
                 do {
-                    try await device.show(GlassesKit.GlassesCard(title: next.title, body: next.body, options: next.options, image: next.image.flatMap(Self.thumbnail)))
-                    hasDisplay = true
+                    try await device.show(next)
+                    opens = false
+                    tries = 0
                 } catch GlassesError.displayUnsupported {
                     hasDisplay = false
+                } catch GlassesError.displayClosed {
+                    // The wearer closed it: the next screen that matters opens it again.
                 } catch {
-                    // Camera-and-audio glasses have no display, and a card lost to a dropped link is replaced by the
-                    // next one: the phone's preview still shows it.
+                    // Lost on the way: sent again, unless a newer one is waiting.
+                    log.error("Display: \(error.localizedDescription, privacy: .public)")
+                    tries += 1
+                    guard tries < 4 else { continue }
+                    try? await Task.sleep(for: .seconds(tries))
+                    if queued == nil { queued = shown }
                 }
             }
         }
@@ -193,9 +223,10 @@ final class GlassesLayer: GlassesLink {
         }
         if status.isConnected {
             everConnected = true
+            hasDisplay = device.hasDisplay
             if !isSimulated { UserDefaults.standard.set(true, forKey: "glasses.setUp") }
             // What the phone showed while the glasses were away goes to them now.
-            if !was.isConnected, let shown { show(shown) }
+            if !was.isConnected { reopen() }
         } else if was.isConnected, status == .disconnected, everConnected {
             // Lost them (taken off, out of reach): try again once, quietly. The chip connects by hand after that.
             reconnecting = Task { [weak self] in
@@ -205,25 +236,12 @@ final class GlassesLayer: GlassesLink {
             }
         }
     }
-
-    /// A photo shrunk for the display's thumbnail: the glasses show an icon-sized image.
-    private static func thumbnail(_ jpeg: Data) -> Data? {
-        guard let image = UIImage(data: jpeg) else { return nil }
-        let side: CGFloat = 320
-        let scale = min(1, side / max(image.size.width, image.size.height, 1))
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.8) { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
-        }
-    }
 }
 
 private extension GlassesInput {
     init?(_ gesture: GlassesGesture) {
         switch gesture {
-        case .option(let index): self = .option(index)
+        case .press(let control, let screen): self = .press(control, screen: screen)
         case .select: self = .select
         case .back: self = .back
         case .action: self = .action
@@ -235,6 +253,3 @@ private extension GlassesInput {
 
 private let log = Logger(subsystem: "sh.fleetd.glasses", category: "glasses")
 
-extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
-}

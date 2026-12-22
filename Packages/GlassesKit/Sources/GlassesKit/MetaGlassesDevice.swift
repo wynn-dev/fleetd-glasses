@@ -158,7 +158,11 @@ public class MetaGlassesDevice: GlassesDevice {
         if current.state != .started { try await first(result, ready) }
         guard current.state == .started, let device = current.device else { throw GlassesError.disconnected }
         listeners.append(device.addDeviceStateListener { _ in refresh() })
-        if !resuming, let inputs = try? current.addInputs(configuration: .init(consumeBack: false)) {
+        // A display moves its own highlight and presses its own buttons with the band and the touchpad: asked for here,
+        // those would come to the app instead. Without a display they are all there is.
+        let display = device.supportsDisplay()
+        let sources: Set<InputSource> = display ? [.actionButton] : [.captouch, .neuralBand, .captureButton, .actionButton, .neuralBandDrag]
+        if !resuming, let inputs = try? current.addInputs(configuration: .init(sources: sources, consumeBack: false)) {
             inputTask = Task { [events] in
                 for await event in inputs.events {
                     if let gesture = GlassesGesture(event) { events.yield(gesture) }
@@ -167,6 +171,9 @@ public class MetaGlassesDevice: GlassesDevice {
         }
         refreshState(current)
     }
+
+    /// Whether the connected glasses have a display.
+    public var hasDisplay: Bool { session?.device?.supportsDisplay() ?? false }
 
     func prepareDevice() throws {}
 

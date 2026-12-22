@@ -1,3 +1,4 @@
+import GlassesKit
 import SwiftUI
 
 // The glasses on the phone: a chip with their state, a preview of their display, and a sheet that sets them up.
@@ -67,56 +68,143 @@ struct GlassesChip: View {
 
 // MARK: - The display
 
-/// Exactly what the glasses' display shows, drawn on the phone: the same card, title, words, thumbnail and buttons,
-/// light on black as the lens draws them.
+/// What the glasses' display shows, drawn on the phone: the same words on the same lines, buttons and rows, light on
+/// black, on the display's own 600 pixels and scaled down whole. As on the display, a longer screen starts at its top
+/// and runs on below. The black over a shorter one is left out.
 struct GlassesDisplay: View {
-    let card: GlassesCard
-    var compact = false
+    let screen: GlassesScreen
+    var maxHeight = Double.infinity
+    @State private var height = Layout.side
+    @State private var width = 0.0
+
+    private typealias Layout = GlassesScreen.Layout
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: compact ? 3 : 6) {
-                    Text(card.title)
-                        .font(.system(compact ? .subheadline : .headline, design: .rounded).weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(card.body)
-                        .font(.system(compact ? .footnote : .subheadline, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.78))
-                        .lineLimit(compact ? 2 : 6)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                if let data = card.image, let image = UIImage(data: data) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: compact ? 40 : 64, height: compact ? 40 : 64)
-                        .clipShape(.rect(cornerRadius: 10, style: .continuous))
-                }
+        let shown = min(height, Layout.side)
+        let scale = max(0.01, min(width / Layout.side, maxHeight / shown))
+        content
+            .frame(width: Layout.side)
+            .fixedSize()
+            .onGeometryChange(for: Double.self) { $0.size.height } action: { height = $0 }
+            .frame(height: shown, alignment: .top)
+            .clipped()
+            .scaleEffect(scale)
+            .frame(width: Layout.side * scale, height: shown * scale)
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
+            .background(.black, in: .rect(cornerRadius: 20, style: .continuous))
+            .clipShape(.rect(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.10), lineWidth: 1))
+            .environment(\.colorScheme, .dark)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("On your glasses: \(words)")
+    }
+
+    private var words: String {
+        ([screen.caption, screen.heading].compactMap { $0 } + screen.text + screen.note + screen.rows.map(\.title)).joined(separator: ". ")
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: Layout.gap) {
+            if screen.caption != nil || screen.heading != nil || !screen.text.isEmpty || !screen.note.isEmpty || screen.image != nil { card }
+            if !screen.controls.isEmpty || screen.aside != nil { bar }
+            ForEach(screen.rows) { row($0) }
+        }
+        .padding(EdgeInsets(top: Layout.edge, leading: Layout.edge, bottom: Layout.bottom, trailing: Layout.edge))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var card: some View {
+        HStack(spacing: Layout.iconGap) {
+            if let image = screen.image.flatMap(UIImage.init(data:)) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(.rect(cornerRadius: 16))
+                    .frame(maxWidth: Layout.image.width, maxHeight: Layout.image.height)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            if !card.options.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(Array(card.options.enumerated()), id: \.offset) { index, option in
-                        Text(option)
-                            .font(.system(compact ? .caption : .footnote, design: .rounded).weight(.semibold))
-                            .lineLimit(1)
-                            .foregroundStyle(index == 0 ? Color.black : .white.opacity(0.9))
-                            .padding(.horizontal, compact ? 10 : 14)
-                            .padding(.vertical, compact ? 5 : 7)
-                            .background(index == 0 ? Color.white.opacity(0.92) : Color.white.opacity(0.14), in: .capsule)
+            VStack(alignment: .leading, spacing: Layout.textGap) {
+                if let caption = screen.caption { text(caption, .meta, dim: true) }
+                if let heading = screen.heading { text(heading, .heading) }
+                if !screen.text.isEmpty {
+                    VStack(alignment: .leading, spacing: screen.lines ? 0 : Layout.textGap) {
+                        ForEach(Array(screen.text.enumerated()), id: \.offset) { text($1) }
                     }
                 }
+                ForEach(Array(screen.note.enumerated()), id: \.offset) { text($1, .meta, dim: true) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, Layout.cardPadding.vertical)
+        .padding(.horizontal, Layout.cardPadding.horizontal)
+        .background(Self.surface, in: .rect(cornerRadius: 40, style: .continuous))
+    }
+
+    private var bar: some View {
+        HStack(spacing: Layout.iconGap) {
+            HStack(spacing: 8) {
+                ForEach(screen.controls) { control in
+                    let focused = control.id == screen.focused
+                    Text(control.label)
+                        .font(.system(size: focused ? 23 : 20, weight: focused ? .medium : .regular))
+                        .padding(.horizontal, focused ? 32 : 26)
+                        .frame(height: focused ? Layout.button : 72)
+                        .background(focused ? Color(white: 0.32) : Self.surface, in: .capsule)
+                        .overlay { if focused { Capsule().strokeBorder(.white.opacity(0.45), lineWidth: 2) } }
+                }
+            }
+            if let aside = screen.aside { text(aside, .meta, dim: true) }
+        }
+        .foregroundStyle(.white)
+        .frame(height: Layout.button)
+    }
+
+    private func row(_ row: GlassesScreen.Row) -> some View {
+        HStack(spacing: Layout.iconGap) {
+            switch row.lead {
+            case .icon(let icon)?: Image(systemName: icon.symbol).font(.system(size: 26)).frame(width: Layout.icon)
+            case .number(let number)?: text("\(number)", dim: true).fixedSize()
+            case nil: EmptyView()
+            }
+            text(row.title, width: GlassesScreen.Row.titleWidth(detail: row.detail))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let detail = row.detail { text(detail, .meta, dim: true).fixedSize() }
+        }
+        .foregroundStyle(.white)
+        .padding(.vertical, Layout.rowPadding.vertical)
+        .padding(.horizontal, Layout.rowPadding.horizontal)
+        .background(Self.surface, in: .rect(cornerRadius: 34, style: .continuous))
+    }
+
+    /// Words broken where the display breaks them, whatever the phone's own font would do.
+    private func text(_ words: String, _ style: GlassesText.Style = .body, width: Double? = nil, dim: Bool = false) -> some View {
+        let width = width ?? (screen.image == nil ? Layout.text : Layout.textBesideImage)
+        let lines = GlassesText.lines(words, style, width: width)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array((lines.isEmpty ? [" "] : lines).enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.system(size: style.size, weight: style == .heading ? .bold : .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(height: style.lineHeight)
             }
         }
-        .padding(compact ? 12 : 18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(white: 0.04), in: .rect(cornerRadius: compact ? 18 : 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: compact ? 18 : 24, style: .continuous).strokeBorder(.white.opacity(0.10), lineWidth: 1))
-        .environment(\.colorScheme, .dark)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("On your glasses: \(card.title). \(card.body)")
+        .foregroundStyle(.white.opacity(dim ? 0.7 : 1))
+    }
+
+    private static let surface = Color(white: 0.16)
+}
+
+private extension GlassesScreen.Icon {
+    var symbol: String {
+        switch self {
+        case .needsYou: "bell.fill"
+        case .working: "ellipsis"
+        case .yes: "checkmark"
+        case .no: "xmark"
+        case .command: "chevron.left.forwardslash.chevron.right"
+        }
     }
 }
 
@@ -126,7 +214,7 @@ struct GlassesPane: View {
     @AppStorage("glasses.pane.open") private var open = true
 
     var body: some View {
-        if let card = glasses.shown, glasses.status != .unavailable {
+        if let screen = glasses.shown, glasses.status != .unavailable, glasses.hasDisplay {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     withAnimation(.smooth(duration: 0.3)) { open.toggle() }
@@ -139,7 +227,7 @@ struct GlassesPane: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.secondary)
                         if !open {
-                            Text(card.title == "Listening" ? card.body : card.title)
+                            Text(screen.heading ?? screen.caption ?? "Home")
                                 .font(.caption)
                                 .foregroundStyle(Theme.tertiary)
                                 .lineLimit(1)
@@ -154,9 +242,8 @@ struct GlassesPane: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(open ? "Hide the glasses preview" : "Show the glasses preview")
                 if open {
-                    GlassesDisplay(card: card, compact: true)
+                    GlassesDisplay(screen: screen, maxHeight: 220)
                         .transition(.opacity.combined(with: .move(edge: .top)))
-                        .animation(.smooth(duration: 0.25), value: card)
                 }
             }
             .padding(.horizontal, 14)
@@ -190,8 +277,8 @@ struct GlassesSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     header
-                    if let card = glasses.shown, glasses.status.isConnected {
-                        section("On the display now") { GlassesDisplay(card: card) }
+                    if let screen = glasses.shown, glasses.status.isConnected, glasses.hasDisplay {
+                        section("On the display now") { GlassesDisplay(screen: screen) }
                     }
                     if glasses.isSimulated {
                         // Trying it with Meta's mock glasses: what connecting real ones takes.
@@ -267,8 +354,8 @@ struct GlassesSheet: View {
         case .connecting: return "Your glasses are in range. Keep them on while the session starts."
         case .paused: return "Put your glasses on and resume when you’re ready."
         case .connected(_, let battery):
-            let charge = battery.map { "\($0)% charged · " } ?? ""
-            return "\(charge)Pinch to talk, pinch again to confirm."
+            let charge = battery.map { "\($0)% charged. " } ?? ""
+            return charge + (glasses.hasDisplay ? "Swipe to move, pinch to press what's highlighted." : "Pinch to talk, pinch again to confirm.")
         case .needsSetup(let reason): return reason
         }
     }
@@ -375,9 +462,13 @@ private struct DebugGlasses: View {
                                 Button("Pinch") { layer.simulatePinch() }
                                     .buttonStyle(.borderedProminent)
                                     .foregroundStyle(Theme.onAccent)
-                                ForEach(Array((layer.shown?.options ?? []).enumerated()), id: \.offset) { index, option in
-                                    Button(option) { layer.press(index) }
+                                ForEach(layer.shown?.controls ?? []) { control in
+                                    Button(control.label) { layer.press(control.id) }
                                     .buttonStyle(.bordered)
+                                }
+                                ForEach(layer.shown?.rows ?? []) { row in
+                                    Button(row.title) { layer.press(row.id) }
+                                        .buttonStyle(.bordered)
                                 }
                             }
                         }
@@ -401,10 +492,10 @@ private struct DebugGlasses: View {
                         .clipShape(.rect(cornerRadius: 16, style: .continuous))
                         // Looking only: the buttons above press it, and the sheet keeps scrolling over it.
                         .allowsHitTesting(false)
-                        // The SDK draws only what is sent once its preview is up: the card on the display now, again.
+                        // The SDK draws only what is sent once its preview is up: the screen on the display now, again.
                         .task {
                             try? await Task.sleep(for: .milliseconds(300))
-                            if let card = layer.shown { layer.show(card) }
+                            layer.reopen()
                         }
                 }
             }

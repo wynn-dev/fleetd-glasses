@@ -42,14 +42,22 @@ extension MetaGlassesDevice {
         return jpeg
     }
 
-    public func show(_ card: GlassesCard) async throws {
+    /// Shows a screen, replacing the one before. Nothing is sent to a display the wearer closed, unless the screen is
+    /// one that brings it back.
+    public func show(_ screen: GlassesScreen) async throws {
         guard !presenting else { throw GlassesError.busy }
         presenting = true
         defer { presenting = false }
         let current = try activeSession()
         guard current.device?.supportsDisplay() == true else { throw GlassesError.displayUnsupported }
-        let image = card.image.flatMap { UIImage(data: $0) }
-        if card.image != nil && image == nil { throw GlassesError.invalidImage }
+        let image = try screen.image.map { data in
+            guard let image = UIImage(data: data) else { throw GlassesError.invalidImage }
+            return image.fitted(width: GlassesScreen.Layout.image.width, height: GlassesScreen.Layout.image.height)
+        }
+        if display?.state == .stopped || display?.state == .stopping {
+            guard screen.wakes else { throw GlassesError.displayClosed }
+            display = nil
+        }
         let surface = try display ?? current.addDisplay()
         display = surface
         if surface.state != .started {
@@ -67,23 +75,20 @@ extension MetaGlassesDevice {
                 throw error
             }
         }
-        try await surface.send(
-            FlexBox(spacing: 12) { [events] in
-                Text(card.title, style: .heading)
-                if let image { Image(image: image, sizePreset: .icon, cornerRadius: .medium) }
-                // One text per line: the display runs a line break into a space, and an approval's command must
-                // stand on its own line, apart from the sentence before it.
-                for line in card.body.split(separator: "\n", omittingEmptySubsequences: true) {
-                    Text(String(line))
-                }
-                if !card.options.isEmpty {
-                    ButtonGroup {
-                        for index in card.options.indices {
-                            Button(label: card.options[index]) { events.yield(.option(index)) }
-                        }
-                    }
-                }
-            }.padding(24)
-        )
+        try await surface.send(screen.view(image: image) { [events] control in
+            events.yield(.press(control, screen: screen.id))
+        })
+    }
+}
+
+private extension UIImage {
+    /// Shrunk to fit whole, a pixel to a point: the display draws a photo at its own size.
+    func fitted(width: Double, height: Double) -> UIImage {
+        let scale = min(1, width / max(size.width, 1), height / max(size.height, 1))
+        let fitted = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: fitted, format: format).image { _ in draw(in: CGRect(origin: .zero, size: fitted)) }
     }
 }
