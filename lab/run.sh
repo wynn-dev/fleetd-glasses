@@ -23,32 +23,43 @@ fi
 xcrun simctl uninstall booted sh.fleetd.glasses 2>/dev/null
 xcrun simctl install booted "$APP"
 for s in microphone photos-add; do xcrun simctl privacy booted grant $s sh.fleetd.glasses 2>/dev/null; done
-go() { # name, extra env...
-  local name=$1; shift
-  env "$@" xcrun simctl launch --terminate-running-process --stderr="/tmp/$name.err" booted sh.fleetd.glasses >/dev/null
+DATA=$(xcrun simctl get_app_container booted sh.fleetd.glasses data); LOG=$DATA/Documents/lab.log
+go() { # env...
+  rm -f "$LOG"; env "$@" xcrun simctl launch --terminate-running-process booted sh.fleetd.glasses >/dev/null
 }
-shot() { local name=$1 wait=$2; shift 2; go "$name" "$@"; sleep "$wait"; xcrun simctl io booted screenshot "/tmp/$name.png" >/dev/null 2>&1; sips -Z 1400 "/tmp/$name.png" --out "$OUT/$name.png" >/dev/null; }
+await() { for ((w = 0; w < $2 * 2; w++)); do grep -q "$1" "$LOG" 2>/dev/null && return 0; sleep 0.5; done; echo "timed out: $1"; return 1; }
+shot() { # name, seconds after the chat shows, env...
+  local name=$1 more=$2; shift 2
+  go "$@"; await "LAB shown" 60 || { go "$@"; await "LAB shown" 60; }
+  sleep "$more"; xcrun simctl io booted screenshot "/tmp/$name.png" >/dev/null 2>&1; sips -Z 1400 "/tmp/$name.png" --out "$OUT/$name.png" >/dev/null
+}
 H=SIMCTL_CHILD_LAB_HUB=http://127.0.0.1:47913
 case $WHAT in
 shots)
-  shot warm 12 $H SIMCTL_CHILD_LAB_BOT=atlas
+  shot warm 2 $H SIMCTL_CHILD_LAB_BOT=atlas
   for mode in light dark; do
     xcrun simctl ui booted appearance $mode
     for page in atlas:3 ledger:4 greenhouse:4 encore:3 pixel:3; do
       b=${page%:*}; n=${page#*:}; [ $SIDE = before ] && n=2
-      for ((i = 0; i < n; i++)); do shot "$SIDE-$mode-$b-$i" 6 $H SIMCTL_CHILD_LAB_BOT=$b SIMCTL_CHILD_LAB_UP=$((i * 600)); done
+      for ((i = 0; i < n; i++)); do shot "$SIDE-$mode-$b-$i" 1.5 $H SIMCTL_CHILD_LAB_BOT=$b SIMCTL_CHILD_LAB_UP=$((i * 600)); done
     done
-    [ $SIDE = after ] && for s in report reportweb reportgone diff viewer; do shot "$SIDE-$mode-sheet-$s" 7 $H SIMCTL_CHILD_LAB_BOT=pixel SIMCTL_CHILD_LAB_SHOW=$s; done
+    [ $SIDE = after ] && for s in report reportweb reportgone diff viewer; do shot "$SIDE-$mode-sheet-$s" 4 $H SIMCTL_CHILD_LAB_BOT=pixel SIMCTL_CHILD_LAB_SHOW=$s; done
   done ;;
 big)
   xcrun simctl ui booted appearance light; xcrun simctl ui booted content_size accessibility-large
-  for page in atlas:4 ledger:4 greenhouse:4 pixel:2; do b=${page%:*}; for ((i = 0; i < ${page#*:}; i++)); do shot "$SIDE-big-$b-$i" 6 $H SIMCTL_CHILD_LAB_BOT=$b SIMCTL_CHILD_LAB_UP=$((i * 620)); done; done
+  for page in atlas:4 ledger:4 greenhouse:4 pixel:2; do b=${page%:*}; for ((i = 0; i < ${page#*:}; i++)); do shot "$SIDE-big-$b-$i" 1.5 $H SIMCTL_CHILD_LAB_BOT=$b SIMCTL_CHILD_LAB_UP=$((i * 620)); done; done
   xcrun simctl ui booted content_size large ;;
+stream)
+  xcrun simctl ui booted appearance light
+  shot warm 2 $H SIMCTL_CHILD_LAB_BOT=atlas
+  xcrun simctl io booted recordVideo --codec h264 --force "$OUT/stream.mp4" & V=$!; sleep 2
+  curl -s "http://127.0.0.1:47913/ctl/stream?b=atlas&rate=60" --get --data-urlencode "text@$HERE/stream.md" >/dev/null; sleep 22
+  kill -INT $V; wait $V ;;
 measure)
   for run in 1 2 3; do
-    go "m-$SIDE-$run" SIMCTL_CHILD_LAB_HUB=http://127.0.0.1:47914 SIMCTL_CHILD_LAB_BOT=roastery SIMCTL_CHILD_LAB_MEASURE=1 SIMCTL_CHILD_LAB_WAIT=6
-    for ((i = 0; i < 110; i++)); do grep -q "LAB finished" "/tmp/m-$SIDE-$run.err" && break; sleep 1; done
-    grep -o 'LAB .*' "/tmp/m-$SIDE-$run.err" | sed "s/^/$SIDE run $run: /" | tee -a "$OUT/measure.txt"
+    go SIMCTL_CHILD_LAB_HUB=http://127.0.0.1:47914 SIMCTL_CHILD_LAB_BOT=roastery SIMCTL_CHILD_LAB_MEASURE=1 SIMCTL_CHILD_LAB_WAIT=6
+    await "LAB finished" 150
+    grep 'LAB' "$LOG" | sed "s/^/$SIDE run $run: /" | tee -a "$OUT/measure.txt"
   done ;;
 esac
-grep -ho 'LAB .*' /tmp/*.err | sort | uniq -c | head
+tail -3 /tmp/hub.log

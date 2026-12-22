@@ -2,6 +2,13 @@ import FleetdKit
 import SwiftUI
 
 // Throwaway: opens a made-up chat, scrolls it and times its frames. Never in the app.
+/// Its own log, in Documents: what the harness waits for and reads.
+func labLog(_ line: String) {
+    let file = URL.documentsDirectory.appending(path: "lab.log")
+    let data = Data((line + "\n").utf8)
+    if let h = try? FileHandle(forWritingTo: file) { h.seekToEndOfFile(); h.write(data); try? h.close() } else { try? data.write(to: file) }
+}
+
 struct Lab: ViewModifier {
     let model: AppModel
     private var env: [String: String] { ProcessInfo.processInfo.environment }
@@ -9,20 +16,22 @@ struct Lab: ViewModifier {
     func body(content: Content) -> some View {
         content.task {
             guard let hub = env["LAB_HUB"], let bot = env["LAB_BOT"] else { return }
+            UserDefaults.standard.set(false, forKey: "glasses.pane.open")
             await model.pair(.workspace(hub: hub, code: "ABCD-EFGH"))
-            NSLog("LAB paired %@", String(describing: model.pairing))
+            labLog("LAB paired")
             try? await Task.sleep(for: .seconds(1))
             let t = CACurrentMediaTime()
             model.go(to: ProjectRef(machineId: "studio", projectId: bot))
             try? await Task.sleep(for: .seconds(Double(env["LAB_WAIT"] ?? "2.5")!))
             _ = t
-            guard let scroll = Self.scroll() else { NSLog("LAB no scroll"); return }
+            guard let scroll = Self.scroll() else { labLog("LAB no scroll"); labLog("LAB shown"); return }
             if let y = env["LAB_UP"].flatMap(Double.init) {
                 for _ in 0..<4 { // lazy heights settle
                     scroll.contentOffset.y = max(-scroll.adjustedContentInset.top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height - y)
                     try? await Task.sleep(for: .seconds(0.3))
                 }
             }
+            labLog("LAB shown")
             if env["LAB_MEASURE"] != nil { await Meter().run(scroll) }
         }
     }
@@ -62,12 +71,12 @@ struct Lab: ViewModifier {
             await withCheckedContinuation { done = $0; link = CADisplayLink(target: self, selector: #selector(tick)); link!.add(to: .main, forMode: .common) }
             let f = frames.sorted(), b = busy.sorted()
             func p(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? 0 : a[min(a.count - 1, Int(Double(a.count) * q))] * 1000 }
-            NSLog("LAB %@: %d frames, %.0f points, frame p50 %.1f p95 %.1f p99 %.1f max %.1f ms, over 25 ms %d, over 50 ms %d; main thread per turn p50 %.1f p95 %.1f p99 %.1f max %.1f ms", pass, f.count, travelled, p(f, 0.5), p(f, 0.95), p(f, 0.99), p(f, 1), f.count { $0 > 0.025 }, f.count { $0 > 0.05 }, p(b, 0.5), p(b, 0.95), p(b, 0.99), p(b, 1))
+            labLog(String(format: "LAB %@: %d frames, %.0f points, frame p50 %.1f p95 %.1f p99 %.1f max %.1f ms, over 25 ms %d, over 50 ms %d; main thread per turn p50 %.1f p95 %.1f p99 %.1f max %.1f ms", pass, f.count, travelled, p(f, 0.5), p(f, 0.95), p(f, 0.99), p(f, 1), f.count { $0 > 0.025 }, f.count { $0 > 0.05 }, p(b, 0.5), p(b, 0.95), p(b, 0.99), p(b, 1)))
         }
         var info = mach_task_basic_info(); var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / 4)
         _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) } }
-        NSLog("LAB memory %d MB", Int(info.resident_size) >> 20)
-        NSLog("LAB finished")
+        labLog("LAB memory \(Int(info.resident_size) >> 20) MB, chat \(Int(scroll.contentSize.height)) points tall")
+        labLog("LAB finished")
     }
 
     @objc private func tick(_ link: CADisplayLink) {

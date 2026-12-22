@@ -24,7 +24,7 @@ jobs:
           xcodegen --version; bun --version
           git worktree add -q /tmp/before be9a155
           case ${{ matrix.what }} in
-            after) lab/run.sh after "$PWD" shots; lab/run.sh after "$PWD" big ;;
+            after) lab/run.sh after "$PWD" shots; lab/run.sh after "$PWD" stream; lab/run.sh after "$PWD" big ;;
             before) lab/run.sh before /tmp/before shots ;;
             measure) lab/run.sh before /tmp/before measure; lab/run.sh after "$PWD" measure ;;
           esac
