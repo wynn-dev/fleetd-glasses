@@ -52,6 +52,35 @@ import UIKit
         #expect(glasses.shown?.rows.map(\.title) == ["North", "South"])
     }
 
+    /// A lead that asks for words, with no options to pick, waits on the person like any other.
+    @Test func aQuestionToAnswerInWordsIsOnHomeAndItsAnswerWaitsForAYes() async throws {
+        let shop = try Workshop(glasses: glasses, voice: FakeVoice(said: "Full changelog"), quiet: true, asking: "Short summary or a full changelog?")
+        defer { shop.handsFree.close() }
+        #expect(glasses.shown?.heading == nil)
+        #expect(glasses.shown?.rows.first?.title == "docs")
+        press(Screens.open(Workshop.docs))
+        try await eventually("its question shows") { glasses.shown?.text == ["Short summary or a full changelog?"] }
+        // The bot says more meanwhile: the question is still what opens.
+        try await eventually("its chat was read") { shop.workspace.chats[Workshop.docs]?.waitingRead == true }
+        try shop.arrives("d2", in: "docs", "The build is green.")
+        press("back")
+        #expect(glasses.shown?.rows.first?.detail == "Question")
+        press(Screens.open(Workshop.docs))
+        #expect(glasses.shown?.text == ["Short summary or a full changelog?"])
+
+        press("talk")
+        try await eventually("the answer waits for a yes") { shop.handsFree.pending != nil }
+        #expect(glasses.shown?.heading == "Send this?")
+        #expect(glasses.shown?.text == ["“Full changelog”", "This answers its question."])
+        #expect(shop.hub.calls("chat_send").isEmpty)
+        press("confirm")
+        try await eventually("it was sent") { shop.hub.calls("chat_send").count == 1 }
+        // Answered: the next message isn't asked about.
+        await shop.handsFree.heard("tell docs thanks")
+        #expect(shop.handsFree.pending == nil)
+        #expect(shop.hub.calls("chat_send").count == 2)
+    }
+
     @Test func homeIsCalmWithNothingWaiting() async throws {
         let shop = try await workshop(quiet: true)
         defer { shop.handsFree.close() }
@@ -111,7 +140,7 @@ import UIKit
             guard screen.pressable.contains("next") else { break }
             press("next")
         }
-        let whole = lines.joined(separator: "\n").replacingOccurrences(of: "\\\n", with: "").replacingOccurrences(of: "\n", with: " ")
+        let whole = lines.joined(separator: "\n").replacingOccurrences(of: "\\\n", with: "")
         #expect(whole == "rsync --archive --delete --exclude 'tmp files' /srv/warehouse/exports/2026/december/regional-stock-levels-final.csv backup-europe:/srv/archive/warehouse/exports/2026/december/ --log-file /var/log/warehouse/rsync-december.log")
         while glasses.shown?.id != ask.id { press("back") }
 
@@ -149,6 +178,11 @@ import UIKit
         let shop = try await workshop(options: ["No", long])
         defer { shop.handsFree.close() }
         #expect(glasses.shown?.focused == "talk")
+        // The display can't scroll inside a row: the answer is only begun there.
+        for row in try #require(glasses.shown).rows {
+            #expect(GlassesText.lines(row.title, width: GlassesScreen.Row.titleWidth(detail: nil)).count <= 3)
+        }
+        #expect(glasses.shown?.rows[1].title.hasSuffix("…") == true)
         press("option.1")
         var read: [String] = []
         while glasses.shown?.pressable.contains("confirm") == false {
@@ -161,6 +195,50 @@ import UIKit
         #expect(shop.hub.calls("chat_send").isEmpty)
         press("confirm")
         try await eventually("it was sent") { shop.hub.calls("chat_send").count == 1 }
+    }
+
+    @Test func whyASendFailedIsReadToItsEnd() async throws {
+        let shop = try await workshop(quiet: true, current: Workshop.docs)
+        defer { shop.handsFree.close() }
+        shop.hub.fail("chat_send", Workshop.failure)
+        await shop.handsFree.heard("ship it")
+        var read = try #require(glasses.shown).text
+        #expect(glasses.shown?.heading == "Not done")
+        #expect(glasses.shown?.focused == "talk")
+        while glasses.shown?.pressable.contains("next") == true {
+            press("next")
+            read += try #require(glasses.shown).text
+        }
+        #expect(read.count > 2 && read.joined(separator: " ") == Workshop.failure)
+        press("back")
+        #expect(glasses.shown?.heading == "Not done" && glasses.shown?.pressable.contains("next") == true)
+        press("home")
+        #expect(glasses.shown?.id == "home")
+
+        // A chat that can't be read says why the same way.
+        shop.hub.fail("chat_history", Workshop.failure)
+        press(try #require(glasses.shown?.rows[safe: 1]).id)
+        try await eventually("why shows") { glasses.shown?.text.first?.hasPrefix("Part 1") == true }
+        read = try #require(glasses.shown).text
+        while glasses.shown?.pressable.contains("next") == true {
+            press("next")
+            read += try #require(glasses.shown).text
+        }
+        #expect(read.joined(separator: " ") == Workshop.failure)
+    }
+
+    @Test func aCommandKeepsItsLinesAndSpaces() {
+        func shown(_ command: String) -> [String] { Screens.command(command, id: "c", bot: "docs", page: 0).text }
+        let gap = "\u{a0}"
+        #expect(shown("python3 -c 'if ready:\n    send()\nlog()'") == ["python3 -c 'if ready:", "\(gap)\(gap)\(gap)\(gap)send()", "log()'"])
+        #expect(shown("printf 'a  b\n\n\tc\r'") == ["printf 'a \(gap)b", gap, "\\tc\\r'"])
+        // A space that isn't one, and marks that turn text around, are spelled out.
+        #expect(shown("rm a\u{a0}b \u{202e}c") == ["rm a\\u{a0}b \\u{202e}c"])
+        // A line that goes on in the next says so; one that ends doesn't.
+        let long = "echo " + (1...12).map { "shelf-\($0)" }.joined(separator: " ")
+        let lines = shown(long + "\ndone")
+        #expect(lines.dropLast(2).allSatisfy { $0.hasSuffix(" \\") } && lines.suffix(2).allSatisfy { !$0.hasSuffix("\\") })
+        #expect(lines.joined(separator: "\n").replacingOccurrences(of: "\\\n", with: "") == long + "\ndone")
     }
 
     @Test func aNewAskDoesNotPullTheDisplayFromUnderThePinch() async throws {

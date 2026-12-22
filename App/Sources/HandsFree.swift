@@ -117,6 +117,7 @@ final class HandsFree {
     @ObservationIgnored private var setAside: Set<String> = []
     @ObservationIgnored private var moment: Moment?
     @ObservationIgnored private var momentEnd: Task<Void, Never>?
+    @ObservationIgnored private var momentPage = 0
     /// The confirmation's page, and its command's while that is being read.
     @ObservationIgnored private var confirmPage = 0
     @ObservationIgnored private var confirmCommand: Int?
@@ -389,7 +390,8 @@ final class HandsFree {
             return true
         }
         let unknown = now.checking.contains(ref)
-        return Answered(questions: Set(questions.map(\.id)), unknown: unknown, revision: unknown ? workspace?.revisions[ref, default: 0] : nil)
+        let inWords = now.inWords.filter { $0.projectRef == ref }
+        return Answered(questions: Set(questions.map(\.id) + inWords.map(\.id)), unknown: unknown, revision: unknown ? workspace?.revisions[ref, default: 0] : nil)
     }
 
     private func messageConfirmation(_ text: String, to ref: ProjectRef, bot: String, answering: Answered) -> Confirmation {
@@ -560,6 +562,11 @@ final class HandsFree {
         if listening { return control == "done" ? talk() : cancelListening() }
         if control == "talk" { return talk() }
         if let pending { return press(control, confirming: pending) }
+        if let moment, control == "next" || control == "back" {
+            // Why something failed is read on; each page has its time.
+            show(moment, page: momentPage + (control == "next" ? 1 : -1), for: .seconds(20))
+            return
+        }
         clearMoment()
         // What they are doing holds the display for a while, and gives way to Home once they've clearly looked away.
         defer {
@@ -625,7 +632,7 @@ final class HandsFree {
             }
             return Screens.confirm(pending, page: confirmPage)
         }
-        if let moment { return Screens.moment(moment) }
+        if let moment { return Screens.moment(moment, page: momentPage) }
         switch place {
         case .bot(let ref, let reply, let page):
             guard let bot = workspace.bot(ref) else { break }
@@ -689,9 +696,10 @@ final class HandsFree {
     }
 
     /// Shows something being done, or done, over the place the display is at.
-    private func show(_ moment: Moment, for time: Duration? = nil) {
+    private func show(_ moment: Moment, page: Int = 0, for time: Duration? = nil) {
         clearMoment()
         self.moment = moment
+        momentPage = page
         render()
         guard let time else { return }
         momentEnd = Task {
@@ -760,11 +768,11 @@ final class HandsFree {
             if let done = reads[ref], done.state == state, done.revision == revision, done.asks == nil { continue }
             reading.insert(ref)
             Task {
-                let asks = await workspace.readOpenAsks(ref)
+                let messages = await workspace.readWaiting(ref)
                 guard live else { return }
                 reading.remove(ref)
                 // At the state and revision from before the read: a change during it leaves it out of date.
-                reads[ref] = WaitingOnMe.Read(state: state, revision: revision, asks: asks)
+                reads[ref] = WaitingOnMe.Read(state: state, revision: revision, messages: messages)
                 refresh()
             }
         }
@@ -799,7 +807,12 @@ final class HandsFree {
         }
         if let ref = opening, browsing || yields != .toNothing, !now.checking.contains(ref) {
             opening = nil
-            if let ask = now.asks.first(where: { $0.project == ref && !setAside.contains($0.id) }) { place = .ask(ask, page: 0) }
+            if let ask = now.asks.first(where: { $0.project == ref && !setAside.contains($0.id) }) {
+                place = .ask(ask, page: 0)
+            } else if place == .bot(ref, reply: nil, page: 0), let question = now.inWords.first(where: { $0.projectRef == ref }) {
+                // Asked in words: its question, though it said more since.
+                place = .bot(ref, reply: question.id, page: 0)
+            }
         }
         if yields != .toNothing, let top = now.asks.first(where: { !setAside.contains($0.id) }), top.id != place.ask?.id {
             if !announced.contains(top.id) || (yields == .toAny && place.ask == nil) { place = .ask(top, page: 0) }
@@ -882,6 +895,8 @@ final class HandsFree {
     private func report(_ problem: String, speak: Bool, on bot: String? = nil) {
         note(problem)
         if speak { voice.say(problem) }
-        show(Moment(bot: bot, heading: "Not done", words: problem, failed: true), for: .seconds(6))
+        let moment = Moment(bot: bot, heading: "Not done", words: problem, failed: true)
+        let isLong = Screens.moment(moment, page: 0).pressable.contains("next")
+        show(moment, for: .seconds(isLong ? 20 : 6))
     }
 }

@@ -37,6 +37,9 @@ public enum GlassesText {
         if let plain = String(character).decomposedStringWithCanonicalMapping.unicodeScalars.first, (65...122).contains(plain.value) {
             return Double(table[Int(plain.value) - 32]) / 1000 * style.size
         }
+        if character == "\u{a0}" { return width(" ", style) }
+        if character == "—" { return style.size }
+        if character == "…" { return 0.86 * style.size }
         // Dashes, quotes, Greek and Cyrillic are narrower than their size; the rest (CJK, emoji) is taken a bit wider.
         return (scalar.value < 0x2000 ? 0.8 : scalar.value < 0x2027 ? 0.6 : 1.2) * style.size
     }
@@ -46,16 +49,17 @@ public enum GlassesText {
     }
 
     /// The text's lines at a width. A word longer than a line is broken, after a slash, a dash or the like when there
-    /// is one; `mark` ends each line broken inside a word (a command's `\`, which says exactly that to a shell).
+    /// is one. `mark` ends each line that goes on in the next, after a space unless it was broken inside a word (a
+    /// command's `\`, which says exactly that to a shell).
     ///
     /// A longer text's lines begin with a shorter one's, but for the last: lines already on the display stay put as
     /// words arrive.
-    public static func lines(_ text: String, _ style: Style = .body, width limit: Double = GlassesScreen.Layout.text, mark: String = "") -> [String] {
+    public static func lines(_ text: String, _ style: Style = .body, width whole: Double = GlassesScreen.Layout.text, mark: String = "") -> [String] {
         var lines: [String] = []
         var line = ""
         var used = 0.0
         let space = width(" ", style)
-        let room = limit - width(mark, style)
+        let limit = mark.isEmpty ? whole : whole - space - width(mark, style)
         for word in text.split(whereSeparator: breaks) {
             let size = width(String(word), style)
             if !line.isEmpty, used + space + size <= limit {
@@ -63,7 +67,7 @@ public enum GlassesText {
                 used += space + size
                 continue
             }
-            if !line.isEmpty { lines.append(line) }
+            if !line.isEmpty { lines.append(mark.isEmpty ? line : line + " " + mark) }
             var rest = word[...]
             var left = size
             while left > limit {
@@ -72,11 +76,11 @@ public enum GlassesText {
                 var after: String.Index?
                 while end < rest.endIndex {
                     let next = width(rest[end], style)
-                    if taken + next > room, end > rest.startIndex { break }
+                    if taken + next > limit, end > rest.startIndex { break }
                     taken += next
                     let at = end
                     end = rest.index(after: end)
-                    if taken > room / 2, "/-_.,=&?:".contains(rest[at]) { after = end }
+                    if taken > limit / 2, "/-_,=&?:".contains(rest[at]) { after = end }
                 }
                 let cut = after ?? end
                 lines.append(String(rest[..<cut]) + mark)

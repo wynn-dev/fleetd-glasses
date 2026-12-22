@@ -98,6 +98,32 @@ import Testing
         try await expect("Sent", "short-sent")
     }
 
+    /// What is too long for a screen, and a question with no options.
+    @Test func theLongestContent() async throws {
+        let option = "All five regions, three at a time, counting every shelf twice before the morning shift starts and once more after it ends"
+        await glasses.connect()
+        try await eventually("the mock glasses connected: \(glasses.status)") { glasses.status.isConnected }
+        let shop = try Workshop(glasses: glasses, voice: FakeVoice(waits: true), asking: "What should the release note say about the new coupon box?", command: Workshop.script, options: ["Only the north", option])
+        defer { shop.handsFree.close() }
+        try await expect("All five regions", "long-option")
+        glasses.press("back")
+        try await eventually("every ask was read") { glasses.shown?.rows.prefix(3).map(\.detail) == ["Question", "Approval", "Question"] }
+        try await expect("docs", "home-written")
+        glasses.press(Screens.open(Workshop.docs))
+        try await expect("release note", "written")
+        glasses.press("back")
+        glasses.press(Screens.open(Workshop.support))
+        glasses.press("command")
+        try await expect("python3", "script")
+        glasses.press("back")
+        shop.hub.fail("approval_answer", Workshop.failure)
+        glasses.press("approve")
+        glasses.press("confirm")
+        try await expect("Part 1", "problem-1")
+        glasses.press("next")
+        try await expect("2 of", "problem-2")
+    }
+
     @Test func manyAndFewOptions() async throws {
         for (name, options) in [("ask-2", ["Yes", "No"]), ("ask-6", ["Aisle one", "Aisle two, with the cold store and the loading bay behind it", "Aisle three", "Aisle four", "Aisle five", "None of them"])] {
             let shop = try await shop(options: options)

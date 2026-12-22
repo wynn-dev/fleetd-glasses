@@ -28,7 +28,7 @@ misheard word never approves anything. Plain messages go at once.
 
 ## The display
 
-![The glasses' display, drawn by Meta's own renderer: a long reply in pages, a question with its answers, longer lists scrolling, and an approval, a message and a photo each waiting for a yes](docs/display.jpg)
+![The glasses' display, drawn by Meta's own renderer: Home with the bots that need you and those working, a long reply in pages, a question with its answers, an approval, listening, and a photo waiting for a yes](docs/display.jpg)
 
 Swipe to move the highlight, pinch to press what is highlighted. **Talk** is highlighted first, so a pinch still talks.
 Home lists the bots that need you, then those working; pinch one to open its question, approval or latest reply. Long

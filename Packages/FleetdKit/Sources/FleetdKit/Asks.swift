@@ -71,6 +71,24 @@ public enum OpenAsks {
             .sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1.part < $1.1.part }
             .map(\.1)
     }
+
+    /// The lead's messages asking for an answer in the person's own words, still unanswered, oldest first: a reply to
+    /// the bubble answers it, and so does anything written after it that replies to no bubble (by the person it is
+    /// for, when it names one). As the hub counts them, a plain question is one too, without the lead's mark.
+    public static func inWords(_ messages: [ChatMessage]) -> [ChatMessage] {
+        let messages = messages.sorted { $0.seq < $1.seq }
+        return messages.enumerated().filter { at, message in
+            var open = message.questionsInWords
+            for reply in messages[at...] where !open.isEmpty && reply.author == "human" && reply.history == nil {
+                if let target = reply.replyTo {
+                    if target.messageId == message.messageId { open.remove(target.part) }
+                } else if message.for == nil || message.for?.personId == reply.person?.personId {
+                    open = []
+                }
+            }
+            return !open.isEmpty
+        }.map(\.element)
+    }
 }
 
 extension ChatMessage {
@@ -85,6 +103,16 @@ extension ChatMessage {
     /// A lead message that asks the person something to answer in their own words: a bubble marked `reply: ask`.
     public var asksForReply: Bool {
         author == "lead" && isFinal && parts?.contains { $0.reply == "ask" && $0.block == nil } == true
+    }
+
+    /// The bubbles that ask something to answer in words: those marked so, or else with a question mark after a word.
+    /// None beside a card with options, which is what's asked then.
+    var questionsInWords: Set<Int> {
+        guard author == "lead", isFinal, history == nil, item == nil else { return [] }
+        func asks(_ words: String) -> Bool { words.contains(/\?+["'”’)\]*_]*(\s|$)/) }
+        guard let parts, !parts.isEmpty else { return asks(text) ? [0] : [] }
+        if parts.contains(where: { if case .ask? = $0.block { true } else { false } }) { return [] }
+        return Set(parts.indices.filter { parts[$0].block == nil && parts[$0].reply != "info" && (parts[$0].reply == "ask" || asks(words(of: parts[$0]))) })
     }
 
     /// What it says, as bubbles: words, ask cards and pictures, in order. While it streams, or without parts, its text

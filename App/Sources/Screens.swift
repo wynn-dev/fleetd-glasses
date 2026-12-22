@@ -34,16 +34,19 @@ enum Screens {
             Row(id: open(bot.ref), lead: icon.map { .icon($0) }, title: name(bot.title, width: Row.titleWidth(detail: detail)), detail: detail)
         }
         var needing: [ProjectRef] = []
-        for ref in waiting.asks.map(\.project) + waiting.checking where !needing.contains(ref) { needing.append(ref) }
+        for ref in waiting.asks.map(\.project) + waiting.inWords.map(\.projectRef) + waiting.checking + bots.filter({ $0.activity == .needsYou }).map(\.ref) where !needing.contains(ref) { needing.append(ref) }
         let needs = needing.compactMap { ref in bots.first { $0.ref == ref } }
         let working = bots.filter { $0.activity == .working && !needing.contains($0.ref) }
         var rows = needs.map { bot in
             let asks = waiting.asks.filter { $0.project == bot.ref }
+            let count = asks.count + waiting.inWords.count { $0.projectRef == bot.ref }
             let detail = switch asks.first?.kind {
-            case nil: "Checking"
-            case _ where asks.count > 1: "\(asks.count) waiting"
+            case _ where count > 1: "\(count) waiting"
             case .question: "Question"
             case .approval: "Approval"
+            case nil where count == 1: "Question"
+            // Something these glasses can't show, like a sign-in, once it's known not to be a question.
+            case nil: waiting.checking.contains(bot.ref) ? "Checking" : "Waiting"
             }
             return row(bot, .needsYou, detail)
         }
@@ -70,20 +73,23 @@ enum Screens {
 
     /// A bot's latest reply, a page at a time.
     static func bot(_ bot: Bot, reply: ChatMessage?, log: ChatLog?, page: Int) -> GlassesScreen {
-        var pages = reply.map { GlassesText.pages(paragraphs(of: $0), height: Layout.words - large - 2 * small) } ?? []
-        if pages.isEmpty { pages = [[log?.error ?? (log?.loading ?? true ? "Loading" : "No reply yet")]] }
+        var words = reply.map { paragraphs(of: $0) } ?? []
+        if words.isEmpty { words = [log?.error ?? (log?.loading ?? true ? "Loading" : "No reply yet")] }
+        let pages = titled(words)
         let at = min(page, pages.count - 1)
+        // Loaded, or not to be, is another screen than loading: it shows at once.
+        let state = reply?.id ?? (log?.loading ?? true ? "loading" : "")
         let caption: String? = switch bot.activity {
         case .needsYou: "Needs you"
         case .working: "Working"
         case .asleep, .idle: nil
         }
-        return paged(id: "bot:\(bot.ref.machineId)/\(bot.ref.projectId):\(reply?.id ?? "")", caption: caption, heading: name(bot.title, .heading), pages: pages, at: at, controls: [talk])
+        return paged(id: "bot:\(bot.ref.machineId)/\(bot.ref.projectId):\(state)", caption: caption, heading: name(bot.title, .heading), pages: pages, at: at, controls: [talk])
     }
 
     /// The newest finished reply with words, else the one pinned as the wearer reads it.
     static func reply(in log: ChatLog?, id: String?) -> ChatMessage? {
-        let replies = (log?.messages ?? []).filter { $0.author == "lead" && $0.isFinal }
+        let replies = (log?.known ?? []).filter { $0.author == "lead" && $0.isFinal }
         return replies.first { $0.id == id } ?? replies.last { !paragraphs(of: $0).isEmpty }
     }
 
@@ -136,13 +142,14 @@ enum Screens {
 
     /// A question or an approval, its answers as rows under it. Talking answers it too.
     static func ask(_ ask: OpenAsk, from bot: Bot, page: Int) -> GlassesScreen {
-        // Two answers and the bar stay in sight with this much; more answers scroll.
+        // Two answers and the bar stay in sight with this much; more answers scroll. A row can't scroll in itself, so a
+        // long answer is only begun on it: picked, it's read whole before it is sent.
         let room = 5 * line
         switch ask.kind {
         case .question(let options):
             let pages = GlassesText.pages([ask.question], height: room)
             return paged(id: "ask:\(ask.id)", caption: captioned(bot.title, "asks"), pages: pages, at: page, controls: [talk],
-                         rows: options.enumerated().map { Row(id: "option.\($0)", lead: .number($0 + 1), title: $1) })
+                         rows: options.enumerated().map { Row(id: "option.\($0)", lead: .number($0 + 1), title: GlassesText.fitted($1, width: Row.titleWidth(detail: nil), lines: 3)) })
         case .approval(let approval):
             let short = GlassesText.lines(approval.title, .heading).count <= 2
             let pages = GlassesText.pages((short ? [] : [approval.title]) + [approval.place].compactMap { $0 }, height: room)
@@ -154,16 +161,35 @@ enum Screens {
         }
     }
 
-    /// Exactly what an approval runs. A `\` ends a line cut inside a word, as a shell would read it.
+    /// Exactly what an approval runs. As a shell would read it, a `\` ends a line that goes on in the next; any other
+    /// ends where the command's own line does. Spaces that indent it stay, and what can't be seen is spelled out.
     static func command(_ command: String, id: String, bot: String, page: Int) -> GlassesScreen {
-        let lines = command.components(separatedBy: .newlines).flatMap { line in
-            // The display drops all but one of the spaces in a row, and those at the front.
-            GlassesText.lines(line.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "  ", with: " \u{a0}"), width: Layout.text - 8, mark: "\\")
+        let lines = visible(command).components(separatedBy: "\n").flatMap { line in
+            // The display drops all but one of the spaces in a row, those at the front and an empty line.
+            let indent = line.prefix { $0 == " " }.count
+            let words = String(repeating: "\u{a0}", count: indent) + line.dropFirst(indent).replacingOccurrences(of: "  ", with: " \u{a0}")
+            return GlassesText.lines(words.isEmpty ? "\u{a0}" : words, width: Layout.text - 8, mark: "\\")
         }
         let pages = GlassesText.pages(lines, height: Layout.words - 2 * small, gap: 0)
         var screen = paged(id: "command:\(id)", caption: captioned(bot, "will run"), pages: pages, at: page, controls: [])
         screen.lines = true
         return screen
+    }
+
+    /// A command with its tabs, control characters and look-alike spaces written as escapes.
+    private static func visible(_ command: String) -> String {
+        command.unicodeScalars.map { scalar in
+            switch scalar {
+            case " ", "\n": return String(scalar)
+            case "\t": return "\\t"
+            case "\r": return "\\r"
+            default:
+                switch scalar.properties.generalCategory {
+                case .control, .format, .spaceSeparator, .lineSeparator, .paragraphSeparator: return "\\u{\(String(scalar.value, radix: 16))}"
+                default: return String(scalar)
+                }
+            }
+        }.joined()
     }
 
     // MARK: - Talking
@@ -174,11 +200,18 @@ enum Screens {
                       controls: [Control("done", "Done"), cancel])
     }
 
-    /// Sending or sent, in listening's own shape, so the words stay where they were said.
-    static func moment(_ moment: HandsFree.Moment) -> GlassesScreen {
-        GlassesScreen(id: "moment:\(moment.id)", caption: moment.bot.map { captioned("To \($0)") }, heading: moment.heading,
-                      text: moment.failed ? GlassesText.pages([moment.words], height: 7 * line).first ?? [] : slots(moment.words, last: false), lines: !moment.failed,
-                      controls: moment.working ? [home] : [talk, home])
+    /// Sending or sent, in listening's own shape, so the words stay where they were said. Why something failed is read
+    /// whole, a page at a time.
+    static func moment(_ moment: HandsFree.Moment, page: Int) -> GlassesScreen {
+        let caption = moment.bot.map { captioned("To \($0)") }
+        if moment.failed {
+            var screen = paged(id: "moment:\(moment.id)", caption: caption, heading: moment.heading, pages: titled([moment.words]), at: page, controls: [talk])
+            if page == 0 { screen.controls.removeAll { $0 == back } }
+            screen.controls.append(home)
+            return screen
+        }
+        return GlassesScreen(id: "moment:\(moment.id)", caption: caption, heading: moment.heading, text: slots(moment.words, last: false), lines: true,
+                             controls: moment.working ? [home] : [talk, home])
     }
 
     private static func slots(_ words: String, last: Bool = true) -> [String] {
@@ -234,6 +267,11 @@ enum Screens {
             id: "\(id):\(at)", caption: caption, heading: heading, text: pages.isEmpty ? [] : pages[at],
             note: (pages.count > 1 ? ["\(at + 1) of \(pages.count)"] : []) + [note].compactMap { $0 },
             controls: controls + (more ? [next] : []) + [back], rows: rows, focus: more && at > 0 ? next.id : nil)
+    }
+
+    /// Pages under a caption and a heading of one line, over a page number.
+    private static func titled(_ words: [String]) -> [[String]] {
+        GlassesText.pages(words, height: Layout.words - large - 2 * small)
     }
 
     private static func name(_ title: String, _ style: GlassesText.Style = .body, width: Double = Layout.text) -> String {

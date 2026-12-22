@@ -258,6 +258,10 @@ final class GlassesTests: XCTestCase {
         let short = GlassesText.fitted("customer-support-automation-europe", width: 300)
         XCTAssertTrue(short.hasPrefix("customer-support") && short.hasSuffix("…"), short)
         XCTAssertLessThanOrEqual(GlassesText.width(short), 300)
+        // What the display's font draws them as: taken narrower, a shortened name wraps.
+        XCTAssertGreaterThanOrEqual(GlassesText.width("…", .meta), 0.791 * 22)
+        XCTAssertGreaterThanOrEqual(GlassesText.width("…", .heading), 0.855 * 40)
+        XCTAssertGreaterThanOrEqual(GlassesText.width("—"), 28)
     }
 
     func testNoDisplay() async throws {

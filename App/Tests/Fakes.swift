@@ -24,6 +24,7 @@ final class FakeHub: HubCalling, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [(tool: String, input: JSONValue)] = []
     private var answers: [String: [JSONValue]] = [:]
+    private var failures: [String: String] = [:]
     /// Answers what no answer was queued for.
     private let otherwise: (@Sendable (String, JSONValue) -> Any?)?
 
@@ -34,6 +35,11 @@ final class FakeHub: HubCalling, @unchecked Sendable {
         lock.withLock { answers[tool, default: []].append(value) }
     }
 
+    /// From now on the hub refuses this call, saying why.
+    func fail(_ tool: String, _ why: String) {
+        lock.withLock { failures[tool] = why }
+    }
+
     func calls(_ tool: String) -> [JSONValue] {
         lock.withLock { recorded.filter { $0.tool == tool }.map(\.input) }
     }
@@ -41,6 +47,7 @@ final class FakeHub: HubCalling, @unchecked Sendable {
     func call(_ tool: String, _ input: JSONValue, timeout: Duration) async -> Result<JSONValue, HubError> {
         lock.withLock {
             recorded.append((tool, input))
+            if let why = failures[tool] { return .failure(HubError(code: "failed", message: why)) }
             guard var queue = answers[tool], !queue.isEmpty else {
                 if let answer = otherwise?(tool, input), let data = try? JSONSerialization.data(withJSONObject: answer), let value = try? JSONDecoder().decode(JSONValue.self, from: data) {
                     return .success(value)

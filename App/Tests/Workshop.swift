@@ -35,18 +35,25 @@ import Testing
     """
     static let command = ["rsync", "--archive", "--delete", "--exclude", "tmp files", "/srv/warehouse/exports/2026/december/regional-stock-levels-final.csv", "backup-europe:/srv/archive/warehouse/exports/2026/december/", "--log-file", "/var/log/warehouse/rsync-december.log"]
 
-    init(glasses: GlassesLink, voice: VoiceLink, quiet: Bool = false, current: ProjectRef? = nil, options: [String] = ["Only the two warehouses in the north", "All five regions, three at a time", "All five regions at once", "Skip tonight and run it tomorrow"]) throws {
+    /// A script handed to a program: its line breaks, indentation and blank line are part of the command.
+    static let script = ["python3", "-c", "for shelf in shelves:\n    if shelf.stock  < 4:\n\tshelf.order(quantity=12, supplier=\"north\", note=\"rush\")\n\nprint(done)"]
+    static let failure = (1...12).map { "Part \($0) of the message could not be stored on the workshop's disk." }.joined(separator: " ") + " Free some space there, then send it again."
+
+    /// With `asking`, docs' lead waits for an answer in the person's own words.
+    init(glasses: GlassesLink, voice: VoiceLink, quiet: Bool = false, asking: String? = nil, command: [String] = Workshop.command, current: ProjectRef? = nil, options: [String] = ["Only the two warehouses in the north", "All five regions, three at a time", "All five regions at once", "Skip tonight and run it tomorrow"]) throws {
         let question = "Which regions should the restock job cover tonight?"
         let chats: [String: [[String: Any]]] = [
             "inventory": quiet ? [] : [Self.message("i1", in: "inventory", at: 1, question, parts: [["start": 0, "end": question.utf16.count, "block": ["v": 1, "kind": "ask", "question": question, "options": options]]])],
             "support": quiet ? [] : [Self.message("s1", in: "support", at: 2, "", item: [
                 "kind": "command_approval", "requestId": "R1", "machineId": "workshop", "state": "open",
-                "gated": ["argv": Self.command, "class": "prod_write", "reason": "Copy December's stock levels to the backup", "cwd": "/srv/warehouse", "timeoutSec": 600],
+                "gated": ["argv": command, "class": "prod_write", "reason": "Copy December's stock levels to the backup", "cwd": "/srv/warehouse", "timeoutSec": 600],
             ])],
             "storefront": [Self.message("f1", in: "storefront", at: 1, Self.reply)],
             "warehouse": [Self.message("w1", in: "warehouse", at: 1, "Counting shelf 40 of 120.")],
-            "docs": [Self.message("d1", in: "docs", at: 1, "The setup guide is up to date.")],
+            "docs": [asking.map { Self.message("d1", in: "docs", at: 1, $0, parts: [["start": 0, "end": $0.utf16.count, "reply": "ask"]]) }
+                ?? Self.message("d1", in: "docs", at: 1, "The setup guide is up to date.")],
         ]
+        let needing = (quiet ? [] : ["inventory", "support"]) + (asking == nil ? [] : ["docs"])
         let history = try JSONSerialization.data(withJSONObject: chats)
         hub = FakeHub { tool, input in
             guard case .object(let fields) = input else { return nil }
@@ -54,7 +61,7 @@ import Testing
             case "chat_history":
                 guard case .object(let ref)? = fields["projectRef"], case .string(let id)? = ref["projectId"],
                       let chats = try? JSONSerialization.jsonObject(with: history) as? [String: Any] else { return nil }
-                return ["messages": chats[id] ?? [], "moreBefore": false, "moreAfter": false, "state": Self.state(id, quiet: quiet)]
+                return ["messages": chats[id] ?? [], "moreBefore": false, "moreAfter": false, "state": Self.state(id, quiet: quiet, needing: needing)]
             case "approval_answer": return [String: Any]()
             case "chat_send":
                 guard case .object(let ref)? = fields["projectRef"], case .string(let id)? = ref["projectId"], case .string(let text)? = fields["text"] else { return nil }
@@ -69,7 +76,7 @@ import Testing
         let snapshot: [String: Any] = [
             "t": "snapshot", "cursor": 1,
             "projects": titles.map { ["machineId": "workshop", "projectId": $0, "title": $1, "lastActivityAt": "2026-10-28T09:00:00Z", "workspaceRoot": "/srv/\($0)"] },
-            "chats": titles.keys.map { Self.state($0, quiet: quiet) },
+            "chats": titles.keys.map { Self.state($0, quiet: quiet, needing: needing) },
         ]
         workspace.apply(.snapshot(try JSONDecoder().decode(FleetSnapshot.self, from: JSONSerialization.data(withJSONObject: snapshot))))
         workspace.apply(.phase(.live))
@@ -96,8 +103,8 @@ import Testing
         return message
     }
 
-    nonisolated private static func state(_ id: String, quiet: Bool) -> [String: Any] {
-        ["projectRef": ["machineId": "workshop", "projectId": id], "lastSeq": 2, "leadWorking": !quiet && ["storefront", "warehouse"].contains(id), "needsYou": !quiet && ["inventory", "support"].contains(id)]
+    nonisolated private static func state(_ id: String, quiet: Bool, needing: [String]) -> [String: Any] {
+        ["projectRef": ["machineId": "workshop", "projectId": id], "lastSeq": 2, "leadWorking": !quiet && ["storefront", "warehouse"].contains(id), "needsYou": needing.contains(id)]
     }
 }
 
