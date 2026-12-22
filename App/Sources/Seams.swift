@@ -93,6 +93,8 @@ public protocol VoiceLink: AnyObject {
     func repeatLast() -> Bool
     /// Stops talking at once.
     func hush()
+    /// Stops speaking and forgets the last reply: the workspace changed, so "repeat" has nothing to say.
+    func forget()
 }
 
 /// No glasses layer: the chip says so and the camera item stays off.
@@ -122,4 +124,5 @@ public final class NoVoice: VoiceLink {
     public func say(_ line: String) {}
     public func repeatLast() -> Bool { false }
     public func hush() {}
+    public func forget() {}
 }

@@ -224,6 +224,16 @@ private func ids() -> () -> String {
         #expect(log.messages.filter { $0.text == "Status?" }.count == 1)
     }
 
+    @Test func aSendReportsItsOwnOutcomeNotAnOlderFailure() async throws {
+        try await openInventory()
+        hub.fail("chat_send", HubError(code: "disconnected", message: "The connection to the workspace dropped."))
+        #expect(await workspace.send("Status?", to: inventory) == "The connection to the workspace dropped.")
+        hub.answer("chat_send", #"{"message":{"messageId":"m9","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":9,"author":"human","state":"final","text":"Hello","createdAt":"2026-10-28T12:11:00Z"}}"#)
+        // The older failure stays to retry, and isn't this send's outcome.
+        #expect(await workspace.send("Hello", to: inventory) == nil)
+        #expect(workspace.chats[inventory]?.outgoing.map(\.text) == ["Status?"])
+    }
+
     @Test func aLiveEchoSettlesASendBeforeItsResult() async throws {
         try await openInventory()
         hub.fail("chat_send", HubError(code: "disconnected", message: "The connection to the workspace dropped."))

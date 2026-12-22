@@ -11,6 +11,8 @@ final class VoiceLayer: VoiceLink {
 
     @ObservationIgnored private let listener = VoiceListener()
     @ObservationIgnored private let speaker = VoiceSpeaker()
+    /// Whether a reply was spoken since the workspace last changed: "repeat" says only this workspace's.
+    @ObservationIgnored private var canRepeat = false
     /// The connected glasses' Bluetooth name, for routing: nil on the phone alone.
     @ObservationIgnored private let glassesName: @MainActor () -> String?
 
@@ -41,6 +43,7 @@ final class VoiceLayer: VoiceLink {
     func stopListening() { listener.stop() }
 
     func speak(_ text: String) {
+        canRepeat = true
         route()
         speaker.speak(text)
     }
@@ -50,9 +53,14 @@ final class VoiceLayer: VoiceLink {
         speaker.say(line)
     }
 
-    func repeatLast() -> Bool { speaker.repeatLast() }
+    func repeatLast() -> Bool { canRepeat && speaker.repeatLast() }
 
     func hush() { speaker.interrupt() }
+
+    func forget() {
+        speaker.interrupt()
+        canRepeat = false
+    }
 
     /// Sends the audio through the glasses when they are connected, else the phone's speaker and microphone.
     private func route() {

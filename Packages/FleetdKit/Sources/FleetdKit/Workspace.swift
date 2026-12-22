@@ -319,10 +319,13 @@ public final class Workspace {
     // MARK: - Acting
 
     /// Sends `text` (and a photo, first uploaded) to the bot's lead. It shows at once; a failure stays on it, to retry.
-    public func send(_ text: String, photo: Photo? = nil, to ref: ProjectRef) async {
+    /// Returns this message's failure, `nil` once it went: other messages failing meanwhile aren't its outcome.
+    @discardableResult
+    public func send(_ text: String, photo: Photo? = nil, to ref: ProjectRef) async -> String? {
         let id = newId()
         chats[ref, default: ChatLog()].outgoing.append(OutgoingMessage(id: id, text: text, photo: photo, failure: nil))
         await deliver(id, to: ref)
+        return chats[ref]?.outgoing.first { $0.id == id }?.failure
     }
 
     /// Sends a failed message again.

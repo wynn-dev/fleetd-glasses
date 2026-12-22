@@ -110,11 +110,12 @@ final class HandsFree {
         listener?.cancel()
         if listening { voice.stopListening() }
         end()
-        voice.hush()
+        voice.forget()
         pending = nil
         presented = nil
         held = []
         outcome = nil
+        glasses.show(GlassesCard(title: "fleetd", body: "Pinch to talk"))
     }
 
     /// Plays an utterance as if it were heard, word by word: the simulator has no microphone to speak into.
@@ -183,7 +184,7 @@ final class HandsFree {
         case .send(let text, let name):
             guard let bot = target(named: name) else { return }
             model.go(to: bot.ref)
-            if let failed = await send(text, photo: nil, to: bot.ref, in: workspace) {
+            if let failed = await workspace.send(text, to: bot.ref) {
                 report(failed, speak: true)
             } else {
                 note("Sent to \(bot.title)")
@@ -351,13 +352,6 @@ final class HandsFree {
         return !glasses.hasDisplay || glasses.shown == Self.card(for: pending)
     }
 
-    /// Sends a message and says whether this one failed: an older failed one in the chat isn't this one's outcome.
-    private func send(_ text: String, photo: Photo?, to ref: ProjectRef, in workspace: Workspace) async -> String? {
-        let before = Set(workspace.chats[ref]?.outgoing.map(\.id) ?? [])
-        await workspace.send(text, photo: photo, to: ref)
-        return workspace.chats[ref]?.outgoing.first { !before.contains($0.id) }?.failure
-    }
-
     /// The person said yes: what waited goes.
     func confirm() async {
         guard let confirmation = pending, let workspace else { return }
@@ -383,7 +377,7 @@ final class HandsFree {
         case .photo(let jpeg, let caption, let ref):
             model.go(to: ref)
             glasses.show(GlassesCard(title: confirmation.bot, body: "Sending the photo…"))
-            if let failed = await send(caption, photo: Photo(jpeg: jpeg, name: "Glasses.jpg"), to: ref, in: workspace) {
+            if let failed = await workspace.send(caption, photo: Photo(jpeg: jpeg, name: "Glasses.jpg"), to: ref) {
                 report(failed, speak: true)
             } else {
                 note("Photo sent to \(confirmation.bot)")
@@ -508,7 +502,12 @@ final class HandsFree {
         guard pending == nil, !listening, !busy, !held.isEmpty else { return }
         let messages = held
         held = []
-        for (message, bot) in messages { announce(message, from: bot) }
+        let me = workspace?.me
+        for (message, bot) in messages {
+            // An ask answered or dismissed while it was held isn't waiting any more: it is dropped, not announced.
+            if let ask = OpenAsks.find(in: [message]).first(where: { $0.isFor(me) }), !stillOpen(ask) { continue }
+            announce(message, from: bot)
+        }
     }
 
     /// What a reply says, glanceable: its words, a few lines of them.
