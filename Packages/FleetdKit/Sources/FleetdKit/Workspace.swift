@@ -125,6 +125,9 @@ public final class Workspace {
     /// This device's person (hub_info's `me`), once read: who the asks addressed to someone are for.
     public private(set) var me: String?
     public private(set) var chats: [ProjectRef: ChatLog] = [:]
+    /// How many times each bot's messages changed since pairing (a message, an edit, an answer, a dismissal), whether
+    /// its chat is open or not: an ask read at an older count may be out of date even if its chat state isn't.
+    public private(set) var revisions: [ProjectRef: Int] = [:]
 
     /// A lead's final message arrived live (not one read from history): where voice speaks it and the glasses show it.
     @ObservationIgnored public var onLeadMessage: (@MainActor (Bot, ChatMessage) -> Void)?
@@ -217,6 +220,7 @@ public final class Workspace {
         switch event.type {
         case "chat.message":
             guard let data = try? event.data?.decode(ChatMessageEventData.self) else { return }
+            revisions[data.projectRef, default: 0] += 1
             if let message = data.message {
                 take(message)
             } else if chats[data.projectRef] != nil || (data.author == "lead" && data.state == "final") {

@@ -258,6 +258,8 @@ private func ids() -> () -> String {
             let read: WaitingOnMe.Read?
             let asks: [String]
             let checking: Bool
+            /// The bot's message revision now: a read is made at 0.
+            var revision = 0
         }
         let rows = [
             Row(name: "an unopened bot's asks, read at its state, wait", watched: nil, chats: [:], read: .init(state: now, asks: all), asks: ["m2#1", "m6#0"], checking: false),
@@ -270,14 +272,26 @@ private func ids() -> () -> String {
             Row(name: "until it loads, a read at its state stands", watched: inventory, chats: [inventory: loading], read: .init(state: now, asks: [asks[1]]), asks: ["m6#0"], checking: false),
             Row(name: "the chat on screen, read whole, is the truth", watched: inventory, chats: [inventory: whole], read: .init(state: now, asks: []), asks: ["m2#1", "m6#0"], checking: false),
             Row(name: "a loaded chat not on screen isn't kept live", watched: nil, chats: [inventory: whole], read: .init(state: now, asks: [asks[0]]), asks: ["m2#1"], checking: false),
+            Row(name: "a read from before a message changed tells nothing, though the chat state didn't move", watched: nil, chats: [:], read: .init(state: now, asks: asks), asks: [], checking: true, revision: 1),
+            Row(name: "an answer on the page outdates the read while what waits behind it is unread", watched: inventory, chats: [inventory: page], read: .init(state: now, asks: asks), asks: [], checking: true, revision: 1),
         ]
         for row in rows {
             let reads = row.read.map { [inventory: $0] } ?? [:]
-            let waiting = WaitingOnMe.derive(bots: workspace.bots, chats: row.chats, reads: reads, me: workspace.me, watched: row.watched)
+            let waiting = WaitingOnMe.derive(bots: workspace.bots, chats: row.chats, reads: reads, revisions: [inventory: row.revision], me: workspace.me, watched: row.watched)
             #expect(waiting.asks.map(\.id) == row.asks, "\(row.name)")
             #expect(waiting.checking == (row.checking ? [inventory] : []), "\(row.name)")
             #expect(waiting.more == max(0, row.asks.count - 1), "\(row.name)")
         }
+    }
+
+    /// Any change to a bot's messages counts, open chat or not: a dismissal needn't move its chat state.
+    @Test func everyMessageChangeMovesTheBotsRevision() async throws {
+        #expect(workspace.revisions[inventory] == nil)
+        let dismissed = #"{"messageId":"m2","projectRef":{"machineId":"devbox","projectId":"inventory"},"seq":2,"author":"lead","state":"final","text":"?","createdAt":"2026-10-28T10:00:00Z"}"#
+        workspace.apply(.event(event(seq: 70, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m2","seq":2,"author":"lead","state":"final","message":\#(dismissed)}"#)))
+        // Too big for the event: still a change.
+        workspace.apply(.event(event(seq: 71, type: "chat.message", data: #"{"projectRef":{"machineId":"devbox","projectId":"inventory"},"messageId":"m3","seq":3,"author":"human","state":"final"}"#)))
+        #expect(workspace.revisions[inventory] == 2)
     }
 
     @Test func aSendReportsItsOwnOutcomeNotAnOlderFailure() async throws {
