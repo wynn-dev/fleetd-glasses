@@ -171,8 +171,9 @@ final class HandsFree {
     }
 
     private func begin() {
-        // Only one said aloud: an ask the person hasn't heard yet isn't what they answer.
-        heardFor = currentAsk.flatMap { announced.contains($0.id) ? $0 : nil }
+        // The ask waiting now, whatever the display shows (a reply held there, say): the phone shows it, and an answer
+        // still waits for a confirmation that names it, so "Option two" never goes to the lead as a plain message.
+        heardFor = currentAsk
         listening = true
         partial = ""
         outcome = nil
