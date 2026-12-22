@@ -102,13 +102,13 @@ extension ChatMessage {
 
     /// A lead message that asks the person something to answer in their own words: a bubble marked `reply: ask`.
     public var asksForReply: Bool {
-        author == "lead" && isFinal && parts?.contains { $0.reply == "ask" && $0.block == nil } == true
+        author == "lead" && isFinal && handoff == nil && parts?.contains { $0.reply == "ask" && $0.block == nil } == true
     }
 
     /// The bubbles that ask something to answer in words: those marked so, or else with a question mark after a word.
     /// None beside a card with options, which is what's asked then.
     var questionsInWords: Set<Int> {
-        guard author == "lead", isFinal, history == nil, item == nil else { return [] }
+        guard author == "lead", isFinal, history == nil, item == nil, vaultImport == nil else { return [] }
         func asks(_ words: String) -> Bool { words.contains(/\?+["'”’)\]*_`]*(\s|$)/) }
         guard let parts, !parts.isEmpty else { return asks(text) ? [0] : [] }
         if parts.contains(where: { if case .ask? = $0.block { true } else { false } }) { return [] }
@@ -117,8 +117,9 @@ extension ChatMessage {
 
     /// What it says, as bubbles: words, cards and pictures, in order. While it streams its text is split as the hub will
     /// (`Streamed`); without parts it is one bubble, a reply's its own words, its quote shown apart (`reply`). Pictures in
-    /// a row are one bubble.
+    /// a row are one bubble. What only the fleetd app may take is said in one, while it is open.
     public var bubbles: [Bubble] {
+        if let handoff { return handoff.isOpen ? [.words(handoff.words, part: 0)] : [] }
         var out: [Bubble] = []
         func add(_ picture: Picture, part: Int?) {
             if case .image(let before, let first)? = out.last { out[out.count - 1] = .image(before + [picture], part: first) } else { out.append(.image([picture], part: part)) }

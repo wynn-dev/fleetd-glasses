@@ -266,13 +266,19 @@ public struct CommandApproval: Decodable, Sendable, Equatable {
 /// What a chat carries inline instead of words.
 public enum ChatInlineItem: Decodable, Sendable, Equatable {
     case approval(CommandApproval)
+    /// A sign-in, a code or another secret: only the fleetd app takes it.
+    case secret(Handoff)
     case other(kind: String)
 
     private enum Keys: String, CodingKey { case kind }
 
     public init(from decoder: Decoder) throws {
         let kind = (try? decoder.container(keyedBy: Keys.self).decode(String.self, forKey: .kind)) ?? ""
-        self = kind == "command_approval" ? .approval(try CommandApproval(from: decoder)) : .other(kind: kind)
+        self = switch kind {
+        case "command_approval": .approval(try CommandApproval(from: decoder))
+        case "secret_request": .secret(Handoff(secret: try JSONValue(from: decoder)))
+        default: .other(kind: kind)
+        }
     }
 }
 
@@ -291,6 +297,8 @@ public struct ChatMessage: Decodable, Sendable, Equatable, Identifiable {
     public let item: ChatInlineItem?
     /// A system line's report: shown as a card that opens it.
     public let artifact: PublishedReport?
+    /// An import from 1Password a lead proposes: no question, whatever its words.
+    public let vaultImport: VaultImport?
     public let replyTo: ChatReplyTo?
     public let clientRequestId: String?
     public let person: PersonRef?
@@ -307,7 +315,7 @@ public struct ChatMessage: Decodable, Sendable, Equatable, Identifiable {
     /// The `clientRequestId` this device sent it with: the hub gives it back as `<key id>:<id>`.
     public var sentAs: String? { clientRequestId.map { id in id.firstIndex(of: ":").map { String(id[id.index(after: $0)...]) } ?? id } }
 
-    public init(messageId: String, projectRef: ProjectRef, seq: Int, author: String, state: String = "final", text: String, createdAt: String, parts: [ChatPart]? = nil, attachments: [AttachmentRef]? = nil, item: ChatInlineItem? = nil, replyTo: ChatReplyTo? = nil, clientRequestId: String? = nil, person: PersonRef? = nil, for forPerson: PersonRef? = nil, history: String? = nil, waitingOn: String? = nil, artifact: PublishedReport? = nil) {
+    public init(messageId: String, projectRef: ProjectRef, seq: Int, author: String, state: String = "final", text: String, createdAt: String, parts: [ChatPart]? = nil, attachments: [AttachmentRef]? = nil, item: ChatInlineItem? = nil, replyTo: ChatReplyTo? = nil, clientRequestId: String? = nil, person: PersonRef? = nil, for forPerson: PersonRef? = nil, history: String? = nil, waitingOn: String? = nil, artifact: PublishedReport? = nil, vaultImport: VaultImport? = nil) {
         self.messageId = messageId
         self.projectRef = projectRef
         self.seq = seq
@@ -319,6 +327,7 @@ public struct ChatMessage: Decodable, Sendable, Equatable, Identifiable {
         self.attachments = attachments
         self.item = item
         self.artifact = artifact
+        self.vaultImport = vaultImport
         self.replyTo = replyTo
         self.clientRequestId = clientRequestId
         self.person = person

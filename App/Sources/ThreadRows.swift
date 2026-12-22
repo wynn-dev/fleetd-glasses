@@ -144,6 +144,8 @@ struct MessageRow: View, Equatable {
         VStack(alignment: mine ? .trailing : .leading, spacing: ThreadRow.tight) {
             if case .approval(let approval)? = message.item {
                 AskRecord(approval: approval, waitingOn: row.open["\(message.messageId)#0"])
+            } else if let handoff = message.handoff {
+                if handoff.isOpen { HandoffCard(handoff: handoff) }
             } else if message.artifact?.ref != nil {
                 MessageReport(message: message, workspace: workspace)
             } else if message.author == "system" {

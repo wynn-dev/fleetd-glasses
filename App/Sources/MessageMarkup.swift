@@ -82,6 +82,9 @@ struct MarkupBubble: View {
 struct ProseView: View, Equatable {
     let blocks: [Markup.Block]
     var quiet = false
+    @Environment(\.ink) private var ink
+
+    nonisolated static func == (a: ProseView, b: ProseView) -> Bool { a.blocks == b.blocks && a.quiet == b.quiet }
 
     var body: some View {
         Column(spacing: 9) {
@@ -89,7 +92,7 @@ struct ProseView: View, Equatable {
                 BlockView(block: block, first: index == 0, quiet: quiet)
             }
         }
-        .tint(Theme.link)
+        .tint(ink.link)
     }
 }
 
@@ -97,6 +100,7 @@ private struct BlockView: View {
     let block: Markup.Block
     let first: Bool
     let quiet: Bool
+    @Environment(\.ink) private var ink
 
     var body: some View {
         switch block {
@@ -105,7 +109,7 @@ private struct BlockView: View {
         case .heading(let level, let words):
             Text(words)
                 .font(level == 1 ? .title3.weight(.bold) : level == 2 ? .headline : .subheadline.weight(.semibold))
-                .foregroundStyle(Theme.label)
+                .foregroundStyle(ink.label)
                 .padding(.top, first ? 0 : 6)
                 .accessibilityAddTraits(.isHeader)
         case .list(let items):
@@ -113,7 +117,7 @@ private struct BlockView: View {
         case .quote(let blocks):
             ProseView(blocks: blocks, quiet: true)
                 .padding(.leading, 12)
-                .overlay(alignment: .leading) { Capsule().fill(Theme.tertiary).frame(width: 3) }
+                .overlay(alignment: .leading) { Capsule().fill(ink.tertiary).frame(width: 3) }
         case .rule:
             Color.clear.frame(width: 1, height: 4).accessibilityHidden(true)
         case .code(_, let code):
@@ -129,13 +133,14 @@ private struct BlockView: View {
     private func line(_ words: AttributedString) -> some View {
         Text(words)
             .font(.body)
-            .foregroundStyle(quiet ? Theme.secondary : Theme.label)
+            .foregroundStyle(quiet ? ink.secondary : ink.label)
     }
 }
 
 private struct ListView: View {
     let items: [Markup.Item]
     let quiet: Bool
+    @Environment(\.ink) private var ink
 
     var body: some View {
         // Numbers line up on their right, however long the longest is.
@@ -158,10 +163,10 @@ private struct ListView: View {
     @ViewBuilder private func mark(_ mark: Markup.Item.Mark, digits: Int) -> some View {
         switch mark {
         case .bullet:
-            Text("•").font(.body).foregroundStyle(Theme.secondary).accessibilityHidden(true)
+            Text("•").font(.body).foregroundStyle(ink.secondary).accessibilityHidden(true)
         case .number(let n):
             // A figure space is as wide as a digit.
-            Text(String(repeating: "\u{2007}", count: max(0, digits - String(n).count)) + "\(n).").font(.body.monospacedDigit()).foregroundStyle(Theme.secondary)
+            Text(String(repeating: "\u{2007}", count: max(0, digits - String(n).count)) + "\(n).").font(.body.monospacedDigit()).foregroundStyle(ink.secondary)
         case .task(let done):
             CheckMark(done: done)
         }
@@ -170,11 +175,12 @@ private struct ListView: View {
 
 struct CheckMark: View {
     let done: Bool
+    @Environment(\.ink) private var ink
 
     var body: some View {
         Text(Image(systemName: done ? "checkmark.circle.fill" : "circle"))
             .font(.body)
-            .foregroundStyle(done ? AnyShapeStyle(Theme.success) : AnyShapeStyle(Theme.tertiary))
+            .foregroundStyle(done ? AnyShapeStyle(Theme.success) : AnyShapeStyle(ink.tertiary))
             .accessibilityLabel(done ? "Done" : "To do")
     }
 }
@@ -183,11 +189,12 @@ struct CheckMark: View {
 
 struct CodeText: View {
     let code: String
+    @Environment(\.ink) private var ink
 
     var body: some View {
         Text(code)
             .font(.footnote.monospaced())
-            .foregroundStyle(Theme.label)
+            .foregroundStyle(ink.label)
             .lineSpacing(3)
             .fixedSize()
     }

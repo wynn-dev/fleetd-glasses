@@ -46,7 +46,7 @@ private let offline = HubError(code: "offline", message: "Not connected to the w
     /// The app, started on what the phone kept.
     func launch(ids prefix: String = "id") -> Workspace {
         var n = 0
-        return Workspace(paired: paired, hub: hub, store: ChatStore(hub: paired.hub, root: root), newId: { n += 1; return "\(prefix)-\(n)" })
+        return Workspace(paired: paired, hub: hub, store: ChatStore(hub: paired.hub, root: root), files: root.appending(path: "Files"), newId: { n += 1; return "\(prefix)-\(n)" })
     }
 
     func until(_ what: Comment, _ done: () -> Bool) async throws {

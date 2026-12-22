@@ -104,6 +104,51 @@ import Testing
         #expect(sliver.width == 260 && sliver.height >= 100)
     }
 
+    /// Two workspaces give the same id to different pictures.
+    @Test func aPictureIsItsOwnWorkspacesOnly() async {
+        func workspace(_ hub: String, _ color: UIColor) -> Workspace {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { color.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }
+            let data = image.pngData()!.base64EncodedString()
+            return Workspace(paired: PairedWorkspace(hub: hub, key: "key", hubName: "Studio"), hub: FakeHub { tool, _ in tool == "attachment_get" ? ["dataB64": data, "mime": "image/png", "bytes": 1, "name": "a.png"] : nil })
+        }
+        let picture = Picture(attachmentId: UUID().uuidString), project = ProjectRef(machineId: "m", projectId: "p")
+        let first = workspace("http://one.test", .red), second = workspace("http://two.test", .blue)
+        let held = await Pictures.load(picture, in: first, project: project)
+        #expect(held != nil && Pictures.held(picture, in: first) === held)
+        #expect(Pictures.held(picture, in: second) == nil)
+        Pictures.forget()
+        #expect(Pictures.held(picture, in: first) !== held)
+    }
+
+    /// Offline it says so, and it loads once asked again.
+    @Test func aPictureThatCantLoadCanBeAskedForAgain() async {
+        let offline = FakeHub(), files = PictureFiles(), picture = Picture(attachmentId: UUID().uuidString), project = ProjectRef(machineId: "m", projectId: "p")
+        let paired = PairedWorkspace(hub: "http://studio.test", key: "key", hubName: "Studio")
+        await files.load(picture, in: Workspace(paired: paired, hub: offline), project: project)
+        #expect(files.failed == [picture.id] && files.ready.isEmpty)
+        let back = FakeHub { _, _ in ["name": "a.png", "mime": "image/png", "bytes": 1, "offset": 0, "dataB64": "AQ=="] }
+        await files.load(picture, in: Workspace(paired: paired, hub: back), project: project)
+        #expect(files.failed.isEmpty && files.ready[picture.id] != nil)
+    }
+
+    // MARK: The person's own words
+
+    @Test func whatAPersonWritesIsDrawnAsWritten() {
+        guard case .heading(1, _)? = WordsBubble.blocks("# Beans\n\n| A | B |\n|---|---|\n| 1 | 2 |").first else { Issue.record("no heading"); return }
+        #expect(WordsBubble.blocks("# Beans\n\n| A | B |\n|---|---|\n| 1 | 2 |").count == 2)
+        // Never a card, and never nothing.
+        #expect(WordsBubble.blocks("```fleetd-block\n{}\n```") == [.code(language: "fleetd-block", "{}")])
+        #expect(WordsBubble.blocks("---") == [.paragraph(AttributedString("---"))])
+        #expect(WordsBubble.blocks("One\nTwo").count == 1)
+    }
+
+    // MARK: Changes
+
+    @Test func aCutLineSaysSo() {
+        #expect(DiffStretch.words(DiffLine(kind: .add, text: "let a", cut: true)) == "let a … more on GitHub")
+        #expect(DiffStretch.words(DiffLine(kind: .add, text: "let a")) == "let a")
+    }
+
     // MARK: Every kind
 
     nonisolated private static let blocks: [(String, String)] = [
@@ -112,6 +157,7 @@ import Testing
         ("table", #"{"v":1,"kind":"table","columns":["A","B"],"rows":[["1"],["2","3","4"]]}"#),
         ("checklist", #"{"v":1,"kind":"checklist","items":[{"text":"One","done":true}]}"#),
         ("pull request", #"{"v":1,"kind":"pr","repo":"a/b","number":4}"#),
+        ("titled pull request", #"{"v":1,"kind":"pr","repo":"a/b","number":4,"title":"Page the coupons"}"#),
         ("diff", #"{"v":1,"kind":"diff","files":[{"path":"a.swift","hunks":["@@ -1 +1 @@\n-a\n+b"]}]}"#),
         ("diff of a pull request", #"{"v":1,"kind":"diff","pr":{"repo":"a/b","number":4}}"#),
         ("agent", #"{"v":1,"kind":"agent","taskId":"x"}"#),

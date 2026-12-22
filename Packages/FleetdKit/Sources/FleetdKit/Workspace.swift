@@ -154,15 +154,17 @@ public final class Workspace {
     @ObservationIgnored private var sending: [ProjectRef: Task<Void, Never>] = [:]
     /// How many times the link came up.
     @ObservationIgnored private var connections = 0
+    @ObservationIgnored private let files: URL
     @ObservationIgnored private var newId: () -> String
     @ObservationIgnored private var client: HubClient?
     @ObservationIgnored private var reader: Task<Void, Never>?
 
-    /// `store`: what the phone kept of it, there at once; without one nothing is kept.
-    public init(paired: PairedWorkspace, hub: HubCalling, store: ChatStore? = nil, newId: @escaping () -> String = { UUID().uuidString }) {
+    /// `store`: what the phone kept of it, there at once; without one nothing is kept. `files`: where opened files are.
+    public init(paired: PairedWorkspace, hub: HubCalling, store: ChatStore? = nil, files: URL = CardReads.home, newId: @escaping () -> String = { UUID().uuidString }) {
         self.paired = paired
         self.hub = hub
         self.store = store
+        self.files = files
         self.newId = newId
         images.totalCostLimit = 48 << 20
         guard let store else { return }
@@ -208,6 +210,7 @@ public final class Workspace {
         reader?.cancel()
         store?.erase()
         store = nil
+        cards.erase()
         guard let client else { return }
         Task { await client.stop() }
     }
@@ -619,11 +622,11 @@ public final class Workspace {
 
     /// The messages with a question a plain message to a bot answers, as far as they are known here: those the workspace
     /// says are waiting too, so none is missed for how it is written.
-    private func questions(_ ref: ProjectRef) -> Set<String> {
+    func questions(_ ref: ProjectRef) -> Set<String> {
         guard let log = chats[ref] else { return [] }
         func mine(_ person: PersonRef?) -> Bool { person == nil || me == nil || person?.personId == me }
         let cards = log.openAsks.filter { if case .question = $0.kind { mine($0.for) } else { false } }
-        let words = log.questionsInWords + log.waiting.filter { $0.author == "lead" && $0.item == nil }
+        let words = log.questionsInWords + log.waiting.filter { $0.author == "lead" && $0.item == nil && $0.vaultImport == nil }
         return Set(cards.map(\.messageId) + words.filter { mine($0.for) }.map(\.messageId))
     }
 
@@ -751,7 +754,7 @@ public final class Workspace {
     }
 
     /// What cards read when they are drawn or opened: pull requests, agents' work, files, reports, previews.
-    @ObservationIgnored public private(set) lazy var cards = CardReads(hub: hub)
+    @ObservationIgnored public private(set) lazy var cards = CardReads(hub: hub, root: files, folder: paired.mark)
 
     /// A picture of the chat, shrunk to `maxSide` pixels a side.
     public func image(_ attachmentId: String, in ref: ProjectRef, maxSide: Int = imageSide) async -> Data? {

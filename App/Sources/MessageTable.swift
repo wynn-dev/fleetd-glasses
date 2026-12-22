@@ -6,7 +6,7 @@ struct MarkupTable: View {
     let header: [AttributedString]
     let rows: [[AttributedString]]
 
-    var body: some View { TableBody(title: nil, header: header, rows: rows) }
+    var body: some View { TableBody(title: nil, note: nil, header: header, rows: rows) }
 }
 
 /// A table card.
@@ -14,7 +14,7 @@ struct TableCardView: View {
     let table: TableCard
 
     var body: some View {
-        TableBody(title: table.title, header: table.columns.map { AttributedString($0) }, rows: table.rows.map { $0.map { AttributedString($0) } })
+        TableBody(title: table.title, note: table.note, header: table.columns.map { AttributedString($0) }, rows: table.rows.map { $0.map { AttributedString($0) } })
     }
 }
 
@@ -23,6 +23,7 @@ private struct TableBody: View {
     static let limit = 10
 
     let title: String?
+    let note: String?
     let header: [AttributedString]
     let rows: [[AttributedString]]
     @State private var whole = false
@@ -31,7 +32,10 @@ private struct TableBody: View {
         let long = rows.count > Self.limit + 2
         VStack(alignment: .leading, spacing: 0) {
             if let title {
-                CardTitle(words: title).padding(.horizontal, 14).padding(.bottom, 10)
+                CardTitle(words: title).padding(.horizontal, 14).padding(.bottom, note == nil ? 10 : 2)
+            }
+            if let note {
+                Text(note).font(.footnote).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 14).padding(.bottom, 10)
             }
             TableGrid(header: header, rows: long ? Array(rows.prefix(Self.limit)) : rows, room: MessageLayout.width - 28, inset: 14)
             if long {
@@ -62,6 +66,7 @@ struct TableGrid: View {
     let rows: [[AttributedString]]
     let room: CGFloat
     var inset: CGFloat = 0
+    @Environment(\.ink) private var ink
 
     var body: some View {
         let numeric = header.indices.map { column in Self.isNumeric(rows.map { $0[column] }) }
@@ -70,7 +75,7 @@ struct TableGrid: View {
                 ForEach(header.indices, id: \.self) { column in
                     Text(header[column])
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(Theme.secondary)
+                        .foregroundStyle(ink.secondary)
                         .multilineTextAlignment(numeric[column] ? .trailing : .leading)
                         .layoutValue(key: Trailing.self, value: numeric[column])
                         .accessibilityHidden(true)
@@ -85,8 +90,8 @@ struct TableGrid: View {
                 }
             }
             .font(.subheadline.monospacedDigit())
-            .foregroundStyle(Theme.label)
-            .tint(Theme.link)
+            .foregroundStyle(ink.label)
+            .tint(ink.link)
             .padding(.horizontal, inset)
         }
     }

@@ -19,7 +19,7 @@ struct MessageBubble: View {
         switch bubble {
         case .words(let words, _):
             if mine {
-                WordsBubble(words: words, mine: true)
+                WordsBubble(words: words)
             } else {
                 let unfinished = message.unfinished(words)
                 MarkupBubble(words: unfinished ?? words, streaming: unfinished != nil, workspace: workspace, project: message.projectRef)
@@ -36,18 +36,33 @@ struct MessageBubble: View {
     }
 }
 
-/// A person's own words, as they wrote them, in their bubble.
+/// A person's own words in their bubble, with the headings, lists, quotes, code and tables they wrote. Never a card.
 struct WordsBubble: View {
     let words: String
-    let mine: Bool
 
     var body: some View {
-        Text(Markdown.inline(words))
-            .font(.body)
-            .foregroundStyle(mine ? Theme.onMine : Theme.label)
-            .tint(mine ? Theme.onMine : Theme.link)
-            .bubble(mine: mine)
+        ProseView(blocks: Self.blocks(words)).equatable().environment(\.ink, .mine).bubble(mine: true)
     }
+
+    /// Words that are all marks (`---`) are shown as written, never as an empty bubble.
+    static func blocks(_ words: String) -> [Markup.Block] {
+        let blocks = Markup.of(words).blocks
+        return blocks.contains { $0 != .rule } ? blocks : [.paragraph(AttributedString(words))]
+    }
+}
+
+/// What words are drawn in: a lead's on grey, or the person's own on their dark bubble.
+struct Ink: Equatable {
+    var label = Theme.label
+    var secondary = Theme.secondary
+    var tertiary = Theme.tertiary
+    var link = Theme.link
+
+    static let mine = Ink(label: Theme.onMine, secondary: Theme.onMine.opacity(0.75), tertiary: Theme.onMine.opacity(0.45), link: Theme.onMine)
+}
+
+extension EnvironmentValues {
+    @Entry var ink = Ink()
 }
 
 /// One card of a lead's message, by its kind.
@@ -150,6 +165,8 @@ struct RowCard<Icon: View>: View {
     let detail: Text
     /// The most lines its title takes. One where the title may still change, so the card keeps its height.
     var titleLines = 2
+    /// A title it had before: its room stays kept when a shorter one takes its place, and a longer one gets no more.
+    var before: String?
     @ViewBuilder let icon: Icon
     @ScaledMetric(relativeTo: .title3) private var tile = 40.0
     @Environment(\.dynamicTypeSize) private var size
@@ -164,7 +181,14 @@ struct RowCard<Icon: View>: View {
                 .background(Theme.fill, in: .rect(cornerRadius: 10, style: .continuous))
             ZStack(alignment: .leading) {
                 if roomy { words(" \n ", lines: 2).hidden() }
-                words(title, lines: roomy ? 2 : titleLines)
+                if let before {
+                    words(before, lines: titleLines)
+                        .hidden()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(alignment: .leading) { words(title, lines: titleLines) }
+                } else {
+                    words(title, lines: roomy ? 2 : titleLines)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -277,15 +301,23 @@ struct CardPress: ButtonStyle {
 struct WideSheet<Content: View>: View {
     let title: String
     var copies: String?
+    /// Off for what scrolls by itself.
+    var scrolls = true
     @ViewBuilder let content: Content
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                content
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 12)
+            Group {
+                if scrolls {
+                    ScrollView {
+                        content
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 12)
+                    }
+                } else {
+                    content
+                }
             }
             .background(Theme.thread)
             .navigationTitle(title)

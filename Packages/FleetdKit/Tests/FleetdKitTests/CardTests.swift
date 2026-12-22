@@ -69,6 +69,29 @@ import Testing
         #expect(message.bubbles.map(\.part) == [0, 1, 2, 4, nil])
     }
 
+    @Test func largeNumbersKeepEveryDigit() {
+        let chart = Chart(form: .bar, x: ["Mon", "Tue"], series: [.init(name: "Shop", values: [1_234_567, 1_234_568])])
+        #expect(chart.table.rows == [["Mon", "1,234,567"], ["Tue", "1,234,568"]])
+        #expect([0.1 + 0.2, 4.5, -98_765_432.25].map(Chart.number) == ["0.3", "4.5", "-98,765,432.25"])
+    }
+
+    @Test func aPullRequestGoesByItsTitleNow() {
+        let ref = PullRequestRef(repo: "example/shop", number: 12, title: "Page the coupons")
+        #expect(ref.title(now: PullRequest(title: "Page every coupon", state: .open)) == "Page every coupon")
+        #expect(ref.title(now: nil) == "Page the coupons")
+        #expect(ref.title(now: PullRequest(title: "PR #12", state: nil)) == "Page the coupons")
+        #expect(PullRequestRef(repo: "example/shop", number: 12).title(now: nil) == "Pull request 12")
+    }
+
+    @Test func aDiffLineSaysWhenItWasCut() throws {
+        let lines = try JSONDecoder().decode([DiffLine].self, from: Data(#"[{"kind":"add","text":"let a","new":1,"cut":true},{"kind":"add","text":"let b","new":2}]"#.utf8))
+        #expect(lines.map(\.cut) == [true, false])
+    }
+
+    @Test func onlyAnAgentThatIsOverStopsChanging() {
+        #expect([.queued, .running, .idle, .done, .failed, .cancelled].filter(\.isOver) == [AgentWork.State.done, .failed, .cancelled])
+    }
+
     @Test func aChartHasATable() {
         let chart = Chart(form: .line, title: "Orders", x: ["Mon", "Tue"], series: [.init(name: "North", values: [1200, nil]), .init(name: "South", values: [3, 0.5])])
         #expect(chart.table == TableCard(title: "Orders", columns: ["", "North", "South"], rows: [["Mon", "1,200", "3"], ["Tue", "", "0.5"]]))
@@ -102,7 +125,7 @@ private actor ScriptedHub: HubCalling {
     @Test func keepsAPullRequestHalfAMinute() async throws {
         let hub = ScriptedHub { _, _ in ["pr": ["title": "Page the coupons", "state": "open", "url": "https://github.com/example/shop/pull/12", "checks": ["state": "passing"], "author": [String: Any]()], "additions": 40, "deletions": 6, "changedFiles": 3] }
         var now = Date(timeIntervalSince1970: 0)
-        let reads = CardReads(hub: hub, folder: folder(), now: { now })
+        let reads = CardReads(hub: hub, root: folder(), folder: "a", now: { now })
         let ref = PullRequestRef(repo: "example/shop", number: 12, title: "From the card")
         #expect(reads.known(ref) == nil)
         let read = await reads.read(ref)
@@ -117,7 +140,7 @@ private actor ScriptedHub: HubCalling {
 
     @Test func aStateItDoesntKnowIsNone() async {
         let hub = ScriptedHub { tool, _ in tool == "task_get" ? ["task": ["title": "Count shelves", "state": "dreaming"]] : nil }
-        let reads = CardReads(hub: hub, folder: folder())
+        let reads = CardReads(hub: hub, root: folder(), folder: "a")
         let work = await reads.read(agent: "T4")
         #expect(work?.title == "Count shelves")
         #expect(work?.state == nil)
@@ -133,12 +156,32 @@ private actor ScriptedHub: HubCalling {
         }
         let folder = folder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let reads = CardReads(hub: hub, folder: folder)
+        let reads = CardReads(hub: hub, root: folder, folder: "a")
         let url = try await reads.file(Picture(attachmentId: "F1", name: "b.csv"), in: project)
         #expect(try Data(contentsOf: url) == whole)
         #expect(url.path.hasPrefix(folder.path) && url.lastPathComponent == "..-a-b.csv")
         #expect(try await reads.file(Picture(attachmentId: "F1"), in: project).lastPathComponent == url.lastPathComponent)
         #expect(await hub.calls.count == 2)
+    }
+
+    /// Two workspaces give the same id to different files, and unpairing leaves none behind.
+    @Test func aFileIsItsOwnWorkspacesOnly() async throws {
+        let root = folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func workspace(_ key: String, _ words: String) -> Workspace {
+            let hub = ScriptedHub { _, _ in ["name": "stock.csv", "bytes": words.utf8.count, "offset": 0, "dataB64": Data(words.utf8).base64EncodedString()] }
+            return Workspace(paired: PairedWorkspace(hub: "http://studio.test", key: key, hubName: "Studio"), hub: hub, files: root)
+        }
+        let file = Picture(attachmentId: "F1", name: "stock.csv")
+        let first = workspace("one", "Oat milk"), second = workspace("two", "Beans")
+        let kept = try await first.cards.file(file, in: project)
+        #expect(try String(contentsOf: await second.cards.file(file, in: project), encoding: .utf8) == "Beans")
+        #expect(try String(contentsOf: kept, encoding: .utf8) == "Oat milk")
+        first.disconnect()
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+        // One still on its way isn't kept either.
+        await #expect(throws: HubError.self) { try await first.cards.file(file, in: project) }
+        #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
     @Test func aFileThatStopsShortIsNotKept() async {
@@ -147,7 +190,7 @@ private actor ScriptedHub: HubCalling {
             return ["name": "a.csv", "bytes": 100, "offset": Int(offset), "dataB64": offset == 0 ? Data([1, 2]).base64EncodedString() : ""]
         }
         let folder = folder()
-        await #expect(throws: HubError.self) { try await CardReads(hub: hub, folder: folder).file(Picture(attachmentId: "F1"), in: project) }
+        await #expect(throws: HubError.self) { try await CardReads(hub: hub, root: folder, folder: "a").file(Picture(attachmentId: "F1"), in: project) }
         #expect(!FileManager.default.fileExists(atPath: folder.path))
     }
 
@@ -159,7 +202,7 @@ private actor ScriptedHub: HubCalling {
             default: nil
             }
         }
-        let reads = CardReads(hub: hub, folder: folder())
+        let reads = CardReads(hub: hub, root: folder(), folder: "a")
         let report = try await reads.report(ReportRef(name: "weekly-stock"), in: project)
         #expect(report.title == "Weekly stock" && report.isMarkdown && report.content == "# Hi")
         #expect(try await reads.report(ReportRef(name: "page"), in: project).isMarkdown == false)

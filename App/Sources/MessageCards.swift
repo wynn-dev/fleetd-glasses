@@ -53,6 +53,34 @@ struct WordsCard: View {
     }
 }
 
+/// What a lead asks for that only the fleetd app may take: what and why, and where to finish it. Nothing here takes it.
+struct HandoffCard: View {
+    let handoff: Handoff
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            CardTitle(words: handoff.title)
+            if let why = handoff.why {
+                Text(why).font(.subheadline).foregroundStyle(Theme.secondary)
+            }
+            ForEach(Array(handoff.things.enumerated()), id: \.offset) { _, thing in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(thing.title).font(.subheadline).foregroundStyle(Theme.label)
+                    if let detail = thing.detail { Text(detail).font(.footnote).foregroundStyle(Theme.secondary) }
+                }
+                .padding(.top, 2)
+            }
+            Label(Handoff.place, systemImage: "lock.fill")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Theme.label)
+                .padding(.top, 4)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .card()
+        .accessibilityElement(children: .combine)
+    }
+}
+
 // MARK: - Live state
 
 /// A pull request: how it stands now, when the workspace can say. A tap opens it on GitHub.
@@ -72,7 +100,7 @@ struct PullRequestCard: View {
         Button {
             if let url = live?.url ?? ref.url { openURL(url) }
         } label: {
-            RowCard(title: ref.title ?? live?.title ?? "Pull request \(ref.number)", detail: detail, titleLines: ref.title == nil ? 1 : 2) {
+            RowCard(title: ref.title(now: live), detail: detail, titleLines: ref.title == nil ? 1 : 2, before: ref.title) {
                 Image(systemName: live?.state == .merged ? "arrow.triangle.merge" : "arrow.triangle.pull")
                     .foregroundStyle(tint)
             }
@@ -152,7 +180,7 @@ struct AgentCard: View {
         .disabled(live?.result?.isEmpty != false)
         .task(id: taskId) {
             guard let taskId else { return }
-            await follow($live) { await workspace.cards.read(agent: taskId) } while: { $0 == nil || $0?.state == .queued || $0?.state == .running }
+            await follow($live) { await workspace.cards.read(agent: taskId) } while: { $0?.state?.isOver != true }
         }
         .sheet(isPresented: $result) {
             WideSheet(title: live?.title ?? "Result", copies: live?.result) {

@@ -73,19 +73,23 @@ public struct Chart: Equatable, Sendable {
         })
     }
 
+    /// Every digit it was given: two numbers never read alike.
     public static func number(_ value: Double) -> String {
-        value.formatted(.number.precision(.significantDigits(1...6)).locale(Locale(identifier: "en_US")))
+        value.formatted(.number.precision(.significantDigits(1...15)).locale(Locale(identifier: "en_US")))
     }
 }
 
 public struct TableCard: Equatable, Sendable {
     public var title: String?
+    /// What its numbers or its parts need said, under the title.
+    public var note: String?
     public let columns: [String]
     /// Each as long as `columns`.
     public let rows: [[String]]
 
-    public init(title: String? = nil, columns: [String], rows: [[String]]) {
+    public init(title: String? = nil, note: String? = nil, columns: [String], rows: [[String]]) {
         self.title = title
+        self.note = note
         self.columns = columns
         self.rows = rows.map { row in (0..<columns.count).map { $0 < row.count ? row[$0] : "" } }
     }
@@ -123,6 +127,12 @@ public struct PullRequestRef: Equatable, Hashable, Sendable {
         self.title = title
     }
 
+    /// What it is called: its title on GitHub now, else the one the card came with.
+    public func title(now live: PullRequest?) -> String {
+        if let title = live?.title, !title.isEmpty, title != "PR #\(number)" { return title }
+        return title ?? "Pull request \(number)"
+    }
+
     /// Its page on GitHub; nil when `repo` isn't an owner and a name.
     public var url: URL? {
         guard repo.wholeMatch(of: /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/) != nil, number > 0 else { return nil }
@@ -138,15 +148,18 @@ public struct DiffLine: Equatable, Sendable, Decodable {
     public let text: String
     public let old: Int?
     public let new: Int?
+    /// Whether the workspace sent only the start of a long line.
+    public let cut: Bool
 
-    public init(kind: Kind, text: String, old: Int? = nil, new: Int? = nil) {
+    public init(kind: Kind, text: String, old: Int? = nil, new: Int? = nil, cut: Bool = false) {
         self.kind = kind
         self.text = text
         self.old = old
         self.new = new
+        self.cut = cut
     }
 
-    private enum Keys: String, CodingKey { case kind, text, old, new }
+    private enum Keys: String, CodingKey { case kind, text, old, new, cut }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -154,6 +167,7 @@ public struct DiffLine: Equatable, Sendable, Decodable {
         text = try c.decode(String.self, forKey: .text)
         old = try? c.decode(Int.self, forKey: .old)
         new = try? c.decode(Int.self, forKey: .new)
+        cut = (try? c.decode(Bool.self, forKey: .cut)) ?? false
     }
 }
 

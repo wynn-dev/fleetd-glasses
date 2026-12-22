@@ -29,7 +29,7 @@ struct ReportCard: View {
     }
 }
 
-/// A report whole, drawn natively. One written as a web page can't be, and says so.
+/// A report whole: Markdown drawn natively, a web page shut off from everything around it (`PageReport`).
 struct ReportSheet: View {
     let report: ReportRef
     let workspace: Workspace
@@ -40,11 +40,11 @@ struct ReportSheet: View {
     @State private var tries = 0
 
     var body: some View {
-        WideSheet(title: loaded?.title ?? report.heading, copies: loaded.flatMap { $0.isMarkdown ? $0.content : nil }) {
+        WideSheet(title: loaded?.title ?? report.heading, copies: loaded.flatMap { $0.isMarkdown ? $0.content : nil }, scrolls: loaded?.isMarkdown != false) {
             if let page {
                 PageView(markup: page, workspace: workspace, project: home ?? project).padding(.horizontal, 14)
-            } else if loaded != nil {
-                note("globe", "This report is a web page", "Open it in the fleetd app or on the desktop.")
+            } else if let loaded {
+                PageReport(html: loaded.content).ignoresSafeArea(edges: .bottom)
             } else if let problem {
                 VStack(spacing: 16) {
                     note("exclamationmark.triangle", "Couldn't open the report", problem)
@@ -114,6 +114,7 @@ private struct FenceView: View {
         switch fence {
         case .chart(let chart): ChartCard(chart: chart)
         case .table(let table): TableCardView(table: table)
+        case .tables(let tables): ForEach(Array(tables.enumerated()), id: \.offset) { TableCardView(table: $1) }
         case .stats(let title, let stats): StatsCard(title: title, stats: stats)
         case .checks(let title, let checks): ChecksCard(title: title, checks: checks)
         case .broken: CodeCard(language: nil, code: source)

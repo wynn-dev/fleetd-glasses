@@ -24,6 +24,8 @@ public enum ReportFence: Equatable, Sendable {
     case stats(title: String?, [Stat])
     case checks(title: String?, [Check])
     case table(TableCard)
+    /// A diagram's parts, then its connections.
+    case tables([TableCard])
     case broken
 
     static let kinds: Set<String> = ["chart", "stats", "checks", "heatmap", "diagram"]
@@ -78,25 +80,37 @@ public enum ReportFence: Equatable, Sendable {
     private static func heatmap(_ json: JSONValue) -> ReportFence? {
         let rows = json["rows"].list.map(\.words), columns = json["columns"].list.map(\.words), values = json["values"].list
         guard !rows.isEmpty, !columns.isEmpty, values.count == rows.count else { return nil }
-        return .table(TableCard(title: json["title"].filled, columns: [""] + columns, rows: zip(rows, values).map { [$0] + Optional($1).list.map(\.words) }))
+        let scale = [json["low"].filled.map { "Low: \($0)" }, json["high"].filled.map { "High: \($0)" }].compactMap(\.self).joined(separator: ", ")
+        let note = [json["subtitle"].filled, json["unit"].filled.map { "In \($0)" }, scale.isEmpty ? nil : scale].compactMap(\.self)
+        return .table(TableCard(title: json["title"].filled, note: note.isEmpty ? nil : note.joined(separator: "\n"), columns: [""] + columns, rows: zip(rows, values).map { [$0] + Optional($1).list.map(\.words) }))
     }
 
-    /// Its connections in words, a row each.
+    /// Its connections in words, a row each; before them its parts, when they say more than the connections do.
     private static func diagram(_ json: JSONValue) -> ReportFence? {
-        var names: [String: String] = [:]
-        for node in json["nodes"].list {
-            let id = node.string ?? (node["id"] ?? node["label"]).words
-            names[id] = node["label"].filled ?? id
+        func id(_ one: JSONValue) -> String { one.string ?? (one["id"] ?? one["label"]).words }
+        let groups = Dictionary(json["groups"].list.map { (id($0), $0["label"].filled ?? id($0)) }) { first, _ in first }
+        let parts = json["nodes"].list.map { node in
+            let group = node["group"].filled
+            return (id: id(node), name: node["label"].filled ?? id(node), what: node["sub"].words, group: group.map { groups[$0] ?? $0 } ?? "")
         }
-        let edges = json["edges"].list.compactMap { edge -> [String]? in
+        guard !parts.isEmpty else { return nil }
+        let names = Dictionary(parts.map { ($0.id, $0.name) }) { _, last in last }
+        let edges = json["edges"].list.compactMap { edge -> (from: String, to: String, what: String)? in
             guard let from = edge["from"]?.string, let to = edge["to"]?.string else { return nil }
-            return [names[from] ?? from, names[to] ?? to, edge["label"].words]
+            return (from, to, edge["label"].words)
         }
-        guard !names.isEmpty else { return nil }
-        let title = json["title"].filled
-        guard !edges.isEmpty else { return .table(TableCard(title: title, columns: ["Part"], rows: names.values.sorted().map { [$0] })) }
-        let labelled = edges.contains { !$0[2].isEmpty }
-        return .table(TableCard(title: title, columns: ["From", "To"] + (labelled ? ["What"] : []), rows: edges))
+        let title = json["title"].filled, note = json["subtitle"].filled
+        var tables: [TableCard] = []
+        let joined = Set(edges.flatMap { [$0.from, $0.to] })
+        if parts.contains(where: { !joined.contains($0.id) || !$0.what.isEmpty || !$0.group.isEmpty }) {
+            let told = parts.contains { !$0.what.isEmpty }, grouped = parts.contains { !$0.group.isEmpty }
+            tables.append(TableCard(title: title, note: note, columns: ["Part"] + (told ? ["What it is"] : []) + (grouped ? ["Group"] : []), rows: parts.map { [$0.name] + (told ? [$0.what] : []) + (grouped ? [$0.group] : []) }))
+        }
+        if !edges.isEmpty {
+            let labelled = edges.contains { !$0.what.isEmpty }, first = tables.isEmpty
+            tables.append(TableCard(title: first ? title : nil, note: first ? note : nil, columns: ["From", "To"] + (labelled ? ["What"] : []), rows: edges.map { [names[$0.from] ?? $0.from, names[$0.to] ?? $0.to, $0.what] }))
+        }
+        return tables.count == 1 ? .table(tables[0]) : .tables(tables)
     }
 
     private static func tiles(_ json: JSONValue, _ key: String) -> [JSONValue] {

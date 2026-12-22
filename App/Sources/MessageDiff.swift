@@ -132,7 +132,7 @@ struct DiffLines: View {
     }
 }
 
-private struct DiffStretch: View {
+struct DiffStretch: View {
     let lines: [DiffLine]
 
     var body: some View {
@@ -154,13 +154,14 @@ private struct DiffStretch: View {
             .accessibilityRepresentation {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(lines.indices, id: \.self) { at in
-                        Text((lines[at].kind == .add ? "Added: " : lines[at].kind == .del ? "Removed: " : "") + lines[at].text).frame(height: tall)
+                        Text((lines[at].kind == .add ? "Added: " : lines[at].kind == .del ? "Removed: " : "") + Self.words(lines[at])).frame(height: tall)
                     }
                 }
             }
     }
 
-    static func words(_ line: DiffLine) -> String { line.text.replacingOccurrences(of: "\t", with: "    ") }
+    /// A line the workspace cut says so where it stops.
+    static func words(_ line: DiffLine) -> String { line.text.replacingOccurrences(of: "\t", with: "    ") + (line.cut ? " … more on GitHub" : "") }
 
     /// Each line after its sign. Where a stretch starts there is only what function it is in, or a gap.
     private var text: AttributedString {

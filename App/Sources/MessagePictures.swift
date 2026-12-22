@@ -14,14 +14,20 @@ import SwiftUI
     }()
 
     static func held(_ picture: Picture, in workspace: Workspace) -> UIImage? {
-        if let ready = cache.object(forKey: picture.attachmentId as NSString) { return ready }
+        if let ready = cache.object(forKey: key(picture, workspace)) { return ready }
         // One the phone kept from before, or just sent.
         guard let image = workspace.heldImage(picture.attachmentId).flatMap(UIImage.init(data:)) else { return nil }
-        return keep(image.preparingForDisplay() ?? image, of: picture)
+        return keep(image.preparingForDisplay() ?? image, of: picture, in: workspace)
     }
 
-    private static func keep(_ image: UIImage, of picture: Picture) -> UIImage {
-        cache.setObject(image, forKey: picture.attachmentId as NSString, cost: Int(image.size.width * image.scale * image.size.height * image.scale) * 4)
+    /// Lets go of every picture: the workspace they are of was left.
+    static func forget() { cache.removeAllObjects() }
+
+    /// Its own workspace's: another gives the same id to another picture.
+    private static func key(_ picture: Picture, _ workspace: Workspace) -> NSString { "\(workspace.paired.hub)\n\(workspace.paired.key)\n\(picture.attachmentId)" as NSString }
+
+    private static func keep(_ image: UIImage, of picture: Picture, in workspace: Workspace) -> UIImage {
+        cache.setObject(image, forKey: key(picture, workspace), cost: Int(image.size.width * image.scale * image.size.height * image.scale) * 4)
         return image
     }
 
@@ -29,7 +35,7 @@ import SwiftUI
     static func load(_ picture: Picture, in workspace: Workspace, project: ProjectRef) async -> UIImage? {
         if let held = held(picture, in: workspace) { return held }
         guard let data = await workspace.image(picture.attachmentId, in: project), let image = UIImage(data: data) else { return nil }
-        return keep(await image.byPreparingForDisplay() ?? image, of: picture)
+        return keep(await image.byPreparingForDisplay() ?? image, of: picture, in: workspace)
     }
 
     /// The box a picture keeps from its first frame: its own shape inside the most a chat gives it. One this wide or
@@ -173,7 +179,8 @@ struct PictureViewer: View {
     let workspace: Workspace
     let project: ProjectRef
     @State private var shown: String?
-    @State private var files: [String: URL] = [:]
+    @State private var files = PictureFiles()
+    @State private var tries = 0
     @State private var bare = false
     @State private var saved: String?
     @State private var problem: String?
@@ -192,7 +199,7 @@ struct PictureViewer: View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
                 ForEach(pictures) { picture in
-                    PicturePage(picture: picture, file: files[picture.id], workspace: workspace, project: project) { withAnimation(.smooth(duration: 0.2)) { bare.toggle() } }
+                    PicturePage(picture: picture, file: files.ready[picture.id], failed: files.failed.contains(picture.id), workspace: workspace, project: project, again: { tries += 1 }) { withAnimation(.smooth(duration: 0.2)) { bare.toggle() } }
                         .containerRelativeFrame(.horizontal)
                 }
             }
@@ -215,11 +222,8 @@ struct PictureViewer: View {
         }
         .environment(\.colorScheme, .dark)
         .statusBarHidden(bare)
-        .task(id: shown) {
-            let picture = current
-            guard files[picture.id] == nil else { return }
-            if let file = try? await workspace.cards.file(picture, in: project) { files[picture.id] = file }
-        }
+        // Again when asked to, and by itself once the workspace is back.
+        .task(id: "\(current.id) \(tries) \(workspace.phase == .live)") { await files.load(current, in: workspace, project: project) }
         .problem("Couldn't save the picture", $problem)
         .sensoryFeedback(.success, trigger: saved) { _, now in now != nil }
     }
@@ -230,7 +234,7 @@ struct PictureViewer: View {
                 Text(caption).font(.subheadline).foregroundStyle(.white).multilineTextAlignment(.center).lineLimit(4).shadow(color: .black.opacity(0.6), radius: 4)
             }
             HStack {
-                if let file = files[current.id] {
+                if let file = files.ready[current.id] {
                     ShareLink(item: file) { symbol("square.and.arrow.up") }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle).accessibilityLabel("Share")
                 } else {
                     symbol("square.and.arrow.up").opacity(0.4).glassEffect(.regular, in: .circle).accessibilityHidden(true)
@@ -241,7 +245,7 @@ struct PictureViewer: View {
                     Spacer()
                 }
                 button(saved == current.id ? "checkmark" : "arrow.down.to.line", saved == current.id ? "Saved" : "Save to Photos") { save() }
-                    .disabled(files[current.id] == nil || saved == current.id)
+                    .disabled(files.ready[current.id] == nil || saved == current.id)
             }
         }
         .padding(.horizontal, 16)
@@ -258,9 +262,25 @@ struct PictureViewer: View {
 
     private func save() {
         let picture = current
-        guard let file = files[picture.id] else { return }
+        guard let file = files.ready[picture.id] else { return }
         Task {
             if let why = await PhotoSaver.save(file, video: picture.isVideo) { problem = why } else { withAnimation { saved = picture.id } }
+        }
+    }
+}
+
+/// The pictures of a full screen viewer, whole: those on this phone, and those that couldn't be had.
+@MainActor @Observable final class PictureFiles {
+    private(set) var ready: [String: URL] = [:]
+    private(set) var failed: Set<String> = []
+
+    func load(_ picture: Picture, in workspace: Workspace, project: ProjectRef) async {
+        guard ready[picture.id] == nil else { return }
+        failed.remove(picture.id)
+        do throws(HubError) {
+            ready[picture.id] = try await workspace.cards.file(picture, in: project)
+        } catch {
+            if !Task.isCancelled { failed.insert(picture.id) }
         }
     }
 }
@@ -288,14 +308,18 @@ private struct PicturePage: View {
     let picture: Picture
     /// The picture whole, once it is on this phone.
     let file: URL?
+    let failed: Bool
     let workspace: Workspace
     let project: ProjectRef
+    let again: () -> Void
     let tapped: () -> Void
     @State private var image: UIImage?
 
-    init(picture: Picture, file: URL?, workspace: Workspace, project: ProjectRef, tapped: @escaping () -> Void) {
+    init(picture: Picture, file: URL?, failed: Bool, workspace: Workspace, project: ProjectRef, again: @escaping () -> Void, tapped: @escaping () -> Void) {
         self.picture = picture
         self.file = file
+        self.failed = failed
+        self.again = again
         self.workspace = workspace
         self.project = project
         self.tapped = tapped
@@ -306,8 +330,14 @@ private struct PicturePage: View {
         Group {
             if picture.isVideo, let file {
                 ClipPlayer(file: file)
-            } else if image != nil || file != nil {
+            } else if file != nil || image != nil && !(picture.isVideo && failed) {
                 ZoomingPicture(image: image, file: file, tapped: tapped)
+            } else if failed {
+                VStack(spacing: 16) {
+                    Label("Couldn't load", systemImage: picture.isVideo ? "video" : "photo").font(.headline).foregroundStyle(.white)
+                    Button("Try again", action: again).buttonStyle(.bordered).tint(.white)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }

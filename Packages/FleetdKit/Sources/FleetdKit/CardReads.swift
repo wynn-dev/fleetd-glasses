@@ -28,7 +28,12 @@ public struct PullRequest: Equatable, Sendable {
 
 /// An agent's task (`task_get`).
 public struct AgentWork: Equatable, Sendable {
-    public enum State: String, Sendable { case queued, running, idle, done, failed, cancelled }
+    public enum State: String, Sendable {
+        case queued, running, idle, done, failed, cancelled
+
+        /// Whether it is finished for good: an idle agent may go on.
+        public var isOver: Bool { self == .done || self == .failed || self == .cancelled }
+    }
 
     public let title: String
     public let state: State?
@@ -70,7 +75,9 @@ public struct ChangedFile: Decodable, Equatable, Sendable, Identifiable {
 @MainActor public final class CardReads {
     private let hub: HubCalling
     private let now: () -> Date
+    private let root: URL
     private let folder: URL
+    private var erased = false
     private var pullRequests: [PullRequestRef: (at: Date, value: PullRequest)] = [:]
     private var agents: [String: (at: Date, value: AgentWork)] = [:]
     private var reports: [String: Report] = [:]
@@ -78,10 +85,14 @@ public struct ChangedFile: Decodable, Equatable, Sendable, Identifiable {
     /// How long what was read counts as live.
     public static let fresh: TimeInterval = 30
 
-    /// `folder`: where opened files are kept, by default the app's caches, which the system empties when it needs room.
-    init(hub: HubCalling, folder: URL = .cachesDirectory.appending(path: "ChatFiles"), now: @escaping () -> Date = Date.init) {
+    /// Where opened files are kept: the app's caches, which the system empties when it needs room.
+    public nonisolated static var home: URL { .cachesDirectory.appending(path: "ChatFiles", directoryHint: .isDirectory) }
+
+    /// `folder`: this pairing's own place in `root`, so another workspace's file is never taken for one of its own.
+    init(hub: HubCalling, root: URL = CardReads.home, folder: String, now: @escaping () -> Date = Date.init) {
         self.hub = hub
-        self.folder = folder
+        self.root = root
+        self.folder = root.appending(path: folder, directoryHint: .isDirectory)
         self.now = now
     }
 
@@ -126,6 +137,12 @@ public struct ChangedFile: Decodable, Equatable, Sendable, Identifiable {
 
     // MARK: Files
 
+    /// Deletes every opened file, of any workspace; one still on its way isn't kept.
+    func erase() {
+        erased = true
+        try? FileManager.default.removeItem(at: root)
+    }
+
     /// The file whole, on this phone under its own name, to preview or share: read in pieces, and kept.
     public func file(_ file: Picture, in project: ProjectRef, progress: @MainActor (Double) -> Void = { _ in }) async throws(HubError) -> URL {
         let place = folder.appending(path: Self.safe(file.attachmentId), directoryHint: .isDirectory)
@@ -150,6 +167,7 @@ public struct ChangedFile: Decodable, Equatable, Sendable, Identifiable {
             progress(Double(data.count) / Double(out.bytes))
             if Task.isCancelled { throw HubError(code: "cancelled", message: "Stopped.") }
         }
+        guard !erased else { throw HubError(code: "cancelled", message: "Stopped.") }
         do {
             try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
             let url = place.appending(path: Self.safe(name ?? "File"))
