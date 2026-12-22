@@ -273,6 +273,9 @@ private let yesNo = VoiceContext(bots: bots, pendingAsk: .choice(["Yes, merge it
         #expect(CommandParser.parse("Don't wait", context: tests) == .send("Don't wait", to: nil))
         #expect(CommandParser.parse("Do not ship without tests", context: tests) == .send("Do not ship without tests", to: nil))
         #expect(CommandParser.parse("Without tests", context: tests) == .answer(.option(0)))
+        // "With" is no lead-in beside a "without": the opposite option is never picked.
+        #expect(CommandParser.parse("Ship with tests", context: tests) == .send("Ship with tests", to: nil))
+        #expect(CommandParser.parse("Ship without tests", context: tests) == .answer(.option(0)))
         #expect(CommandParser.parse("Wait", context: tests) == .answer(.option(1)))
         #expect(CommandParser.parse("No", context: tests) == .answer(.option(1)))
         #expect(CommandParser.parse("Yes", context: tests) == .answer(.option(0)))

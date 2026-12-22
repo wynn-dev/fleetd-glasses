@@ -1,4 +1,4 @@
-#if targetEnvironment(simulator)
+#if DEBUG || targetEnvironment(simulator)
 import MWDATMockDevice
 import UIKit
 
@@ -30,6 +30,19 @@ public final class MockGlassesDevice: MetaGlassesDevice {
 
     public func displayPreview() -> UIView? {
         glasses?.services.display.createPreviewView()
+    }
+
+    /// A Neural Band gesture on the mock glasses, delivered through the SDK's input stream as real ones are.
+    public func neuralBand(_ gesture: GlassesGesture) {
+        guard let input = glasses?.services.input else { return }
+        switch gesture {
+        case .left: input.navLeft(source: .neuralBand)
+        case .right: input.navRight(source: .neuralBand)
+        case .up: input.navUp(source: .neuralBand)
+        case .down: input.navDown(source: .neuralBand)
+        case .back: input.back(source: .neuralBand)
+        default: input.select(source: .neuralBand)
+        }
     }
 
     public func disconnect() async {

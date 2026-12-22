@@ -4,7 +4,7 @@ import AVFAudio
 public enum GlassesAudio {
     public static func configure(glassesName: String? = nil) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .allowBluetoothA2DP])
+        try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker])
         try session.setActive(true)
         if let glassesName, let mic = session.availableInputs?.first(where: {
             $0.portType == .bluetoothHFP && matches($0.portName, glassesName)

@@ -178,7 +178,10 @@ public enum CommandParser {
     /// test". `nil` when none does, or more than one ("merge" with "Merge now" and "Merge after review").
     private static func optionByWords(_ said: [String], _ options: [String]) -> Int? {
         guard said.count <= 12 else { return nil }
-        let spoken = said.filter { !optionLeadIns.contains($0) }
+        // "With" is a lead-in ("go with the review"), except beside an option that says "without": then "ship with
+        // tests" must not read as "ship without tests".
+        let leadIns = options.contains { Words.texts($0).contains("without") } ? optionLeadIns.subtracting(["with"]) : optionLeadIns
+        let spoken = said.filter { !leadIns.contains($0) }
         guard !spoken.isEmpty else { return nil }
         // A "not" turns words around, and which ones is beyond matching words: "don't ship" is neither "Yes, ship
         // without tests" nor "Ship, don't wait". So with a "not" from the person nothing is picked here, and an

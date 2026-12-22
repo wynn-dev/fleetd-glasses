@@ -3,8 +3,13 @@ import SwiftUI
 
 @main
 struct FleetdGlassesApp: App {
-    // The glasses and voice layers plug in here: `AppModel(glasses: …, voice: …)`.
-    @State private var model = AppModel()
+    // The glasses (GlassesKit: Meta's on an iPhone, Meta's mock ones on a simulator) and the voice (VoiceKit), behind
+    // the seams AppModel takes.
+    @State private var model: AppModel = {
+        let glasses = GlassesLayer()
+        let voice = VoiceLayer { if case .connected(let name, _) = glasses.status { name } else { nil } }
+        return AppModel(glasses: glasses, voice: voice)
+    }()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -12,6 +17,10 @@ struct FleetdGlassesApp: App {
             RootView()
                 .environment(model)
                 .onOpenURL { model.open($0) }
+                .task {
+                    // Simulated glasses, or real ones set up before, connect by themselves.
+                    if model.glasses.isSimulated || GlassesLayer.wasSetUp { await model.glasses.connect() }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { model.wake() }
                 }

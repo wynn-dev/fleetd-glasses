@@ -23,6 +23,9 @@ final class AppModel {
     /// The bots list's navigation: the chat on screen, when one is.
     var path: [ProjectRef] = []
 
+    /// The hands-free loop: what is said, what the leads say back, confirmations on the glasses.
+    @ObservationIgnored private(set) var handsFree: HandsFree!
+
     @ObservationIgnored private let store: CredentialStore
     @ObservationIgnored private let pairer: Pairing
 
@@ -31,6 +34,7 @@ final class AppModel {
         self.glasses = glasses
         self.voice = voice
         self.pairer = pairer
+        handsFree = HandsFree(model: self)
         if let paired = store.load() { connect(paired) }
     }
 
@@ -42,8 +46,20 @@ final class AppModel {
 
     // MARK: - Pairing
 
-    /// A link the app was opened with: `fleetd://pair?…` pairs; anything else is ignored.
+    /// A link the app was opened with: `fleetd://pair?…` pairs, Meta AI's `fleetdglasses://…` finishes registering the
+    /// glasses; anything else is ignored.
     func open(_ url: URL) {
+        if url.scheme == "fleetdglasses" {
+            #if DEBUG
+            // `fleetdglasses://say?text=…`: an utterance as if heard, for a simulator with no microphone.
+            if url.host() == "say", let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "text" })?.value {
+                handsFree.simulate(text)
+                return
+            }
+            #endif
+            Task { _ = await glasses.handle(url) }
+            return
+        }
         guard let parsed = PairLink.parse(url.absoluteString) else { return }
         switch parsed {
         case .failure(let failure):
@@ -97,7 +113,7 @@ final class AppModel {
 
     private func connect(_ paired: PairedWorkspace) {
         let workspace = Workspace.connect(paired)
-        workspace.onLeadMessage = { [weak self] bot, message in self?.leadSaid(message, in: bot) }
+        workspace.onLeadMessage = { [weak self] bot, message in self?.handsFree.announce(message, from: bot) }
         self.workspace = workspace
     }
 
@@ -106,30 +122,9 @@ final class AppModel {
 
     // MARK: - Hands-free
 
-    /// A lead's reply arrived live: in the chat on screen it is spoken, and shown on the glasses with its ask's options.
-    private func leadSaid(_ message: ChatMessage, in bot: Bot) {
-        guard bot.ref == activeBot else { return }
-        let card = Self.card(for: message, from: bot)
-        guard !card.body.isEmpty else { return }
-        voice.speak(card.body)
-        glasses.show(card)
-    }
-
-    /// What a message says, glanceable: its words and its first question's options.
-    static func card(for message: ChatMessage, from bot: Bot) -> GlassesCard {
-        var lines: [String] = []
-        var options: [String] = []
-        for bubble in message.bubbles {
-            switch bubble {
-            case .words(let words, _):
-                lines.append(words)
-            case .ask(let question, let opts, _, let dismissed) where !dismissed:
-                lines.append(question)
-                if options.isEmpty { options = opts }
-            default:
-                break
-            }
-        }
-        return GlassesCard(title: bot.title, body: lines.joined(separator: "\n\n"), options: options)
+    /// Puts a bot's chat on screen, as the one spoken to.
+    func go(to ref: ProjectRef) {
+        guard path.last != ref else { return }
+        path = [ref]
     }
 }

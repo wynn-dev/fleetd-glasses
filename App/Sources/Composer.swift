@@ -14,7 +14,6 @@ struct Composer: View {
     @State private var photo: Photo?
     @State private var picked: PhotosPickerItem?
     @State private var picking = false
-    @State private var listening = false
     @State private var problem: String?
     @State private var sent = 0
     /// The chat's: while writing, the ask tray folds to one line.
@@ -22,6 +21,7 @@ struct Composer: View {
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSend: Bool { !trimmed.isEmpty || photo != nil }
+    private var listening: Bool { model.handsFree.listening }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -114,24 +114,10 @@ struct Composer: View {
         Task { await workspace.send(words, photo: photo, to: ref) }
     }
 
-    /// Speaks a message: what is heard goes straight to the lead, hands-free.
+    /// Push-to-talk: what is heard goes through the hands-free loop, a message to this lead or a command.
     private func toggleListening() {
-        if listening {
-            model.voice.stopListening()
-            return
-        }
         problem = nil
-        listening = true
-        Task {
-            defer { listening = false }
-            do {
-                guard let heard = try await model.voice.listen()?.trimmingCharacters(in: .whitespacesAndNewlines), !heard.isEmpty else { return }
-                text = heard
-                send()
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
+        model.handsFree.talk()
     }
 
     private func glassesPhoto() async {

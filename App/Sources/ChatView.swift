@@ -5,6 +5,7 @@ import SwiftUI
 struct ChatView: View {
     let workspace: Workspace
     let ref: ProjectRef
+    @Environment(AppModel.self) private var model
     @State private var failure: HubError?
     @State private var answering: Set<String> = []
     @State private var answered = 0
@@ -74,9 +75,14 @@ struct ChatView: View {
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.thread)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            GlassesPane(glasses: model.glasses)
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if let ask = asks.first {
+                HandsFreePanel(handsFree: model.handsFree, glassesConnected: model.glasses.status.isConnected)
+                    .padding(.horizontal, 12)
+                if let ask = asks.first, !handsFreeBusy {
                     AskTray(ask: ask, more: asks.count - 1, compact: writing, unfold: { writing = false }, busy: answering.contains(ask.id), answer: answer, dismiss: dismiss)
                         .padding(.horizontal, 12)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -97,7 +103,16 @@ struct ChatView: View {
         .navigationTitle(bot?.title ?? "")
         .navigationSubtitle(subtitle)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: ref) { await workspace.open(ref) }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                GlassesChip(glasses: model.glasses)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        .task(id: ref) {
+            await workspace.open(ref)
+            model.handsFree.entered(ref)
+        }
         .onDisappear { Task { await workspace.close(ref) } }
         .sensoryFeedback(.success, trigger: answered)
         .alert("Couldn't answer", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }), presenting: failure) { _ in
@@ -106,6 +121,9 @@ struct ChatView: View {
             Text([error.message, error.fix].compactMap { $0 }.joined(separator: "\n\n"))
         }
     }
+
+    /// The hands-free panel holds the bottom: listening, or a confirmation waiting.
+    private var handsFreeBusy: Bool { model.handsFree.pending != nil || model.handsFree.listening || !model.handsFree.partial.isEmpty }
 
     private var subtitle: String {
         switch bot?.activity {
